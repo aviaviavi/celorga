@@ -5593,6 +5593,265 @@ final class Org2ModelsTests: XCTestCase {
     XCTAssertEqual(recoverable.first?.paths.noteURL.standardizedFileURL, paths.noteURL.standardizedFileURL)
   }
 
+  func testResumedRecordingPartIsAddedToTheSameMeeting() throws {
+    let root = FileManager.default.temporaryDirectory
+      .appendingPathComponent("org2-workspace-resumed-meeting-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let recordedAt = ISO8601DateFormatter().date(from: "2026-10-16T17:00:00Z")!
+    let paths = try MeetingArtifactWriter.preparePaths(corpusRoot: root, title: "Roadmap sync", recordedAt: recordedAt)
+    try Data("fake audio".utf8).write(to: paths.audioURL)
+    _ = try MeetingArtifactWriter.writeLiveMeetingNote(paths: paths, corpusRoot: root)
+    let live = try String(contentsOf: paths.noteURL, encoding: .utf8)
+    try live.replacingOccurrences(of: "** Notes\n", with: "** Notes\n- Notes from the first half\n")
+      .write(to: paths.noteURL, atomically: true, encoding: .utf8)
+    _ = try MeetingArtifactWriter.writeArtifacts(
+      paths: paths,
+      corpusRoot: root,
+      duration: 60,
+      transcript: MeetingTranscriptResult(text: "First half: we reviewed the roadmap.", status: .complete, engine: "whisper.cpp")
+    )
+
+    let partPaths = try MeetingArtifactWriter.prepareRecordingPartPaths(
+      meeting: paths,
+      startedAt: recordedAt.addingTimeInterval(120)
+    )
+    let part = try XCTUnwrap(partPaths.recordingPart)
+    XCTAssertEqual(part.number, 2)
+    XCTAssertEqual(part.audioURL.lastPathComponent, "\(paths.baseName).part-2.wav")
+    XCTAssertEqual(part.systemAudioURL.lastPathComponent, "\(paths.baseName).part-2.system.m4a")
+    XCTAssertEqual(partPaths.captureAudioURL, part.audioURL)
+    XCTAssertEqual(partPaths.audioURL, paths.audioURL)
+    XCTAssertEqual(partPaths.noteURL, paths.noteURL)
+    XCTAssertEqual(partPaths.transcriptURL, paths.transcriptURL)
+    XCTAssertNotEqual(
+      WorkspaceStore.meetingProcessingID(for: partPaths),
+      WorkspaceStore.meetingProcessingID(for: paths)
+    )
+    XCTAssertEqual(
+      WorkspaceStore.meetingProcessingMeetingID(WorkspaceStore.meetingProcessingID(for: partPaths)),
+      WorkspaceStore.meetingProcessingID(for: paths)
+    )
+    try Data("fake part audio".utf8).write(to: part.audioURL)
+
+    // Notes taken while the second part records are kept.
+    let afterFirst = try String(contentsOf: paths.noteURL, encoding: .utf8)
+    try afterFirst.replacingOccurrences(of: "- Notes from the first half\n", with: "- Notes from the first half\n- Notes from the second half\n")
+      .write(to: paths.noteURL, atomically: true, encoding: .utf8)
+
+    let bundle = try MeetingArtifactWriter.appendRecordingPart(
+      paths: partPaths,
+      corpusRoot: root,
+      duration: 30,
+      transcript: MeetingTranscriptResult(text: "Second half: we agreed to ship in May.", status: .complete, engine: "whisper.cpp")
+    )
+    XCTAssertEqual(bundle.noteURL, paths.noteURL)
+    XCTAssertEqual(bundle.item.transcriptionStatus, "complete")
+    XCTAssertEqual(bundle.item.audioArtifact, MeetingArtifactWriter.relativePath(from: root, to: paths.audioURL))
+
+    let transcript = try String(contentsOf: paths.transcriptURL, encoding: .utf8)
+    XCTAssertTrue(transcript.contains("First half: we reviewed the roadmap."))
+    XCTAssertTrue(transcript.contains("* Part 2: recording resumed"))
+    XCTAssertTrue(transcript.contains(":part: 2"))
+    XCTAssertTrue(transcript.contains(":audio_artifact: meetings/\(paths.baseName).part-2.wav"))
+    XCTAssertTrue(transcript.contains("Second half: we agreed to ship in May."))
+    let parts = MeetingArtifactWriter.transcriptParts(in: transcript)
+    XCTAssertEqual(parts.map(\.number), [1, 2])
+    XCTAssertEqual(parts[0].text, "First half: we reviewed the roadmap.")
+    XCTAssertEqual(parts[1].text, "Second half: we agreed to ship in May.")
+
+    let note = try String(contentsOf: paths.noteURL, encoding: .utf8)
+    XCTAssertTrue(note.contains("- Notes from the first half\n- Notes from the second half\n"))
+    XCTAssertTrue(note.contains("First half: we reviewed the roadmap."))
+    XCTAssertTrue(note.contains("Second half: we agreed to ship in May."))
+    XCTAssertTrue(note.contains(":ID: \(paths.meetingID)"))
+    XCTAssertTrue(note.contains(":audio_artifact: meetings/\(paths.baseName).wav"))
+    XCTAssertTrue(note.contains(":duration_seconds: 90.0"))
+    XCTAssertTrue(note.contains(":recording_parts: 2"))
+    XCTAssertTrue(note.contains(":transcription_status: complete"))
+    XCTAssertEqual(note.components(separatedBy: ":transcription_status:").count, 2)
+    XCTAssertEqual(note.components(separatedBy: "** Transcript").count, 2)
+
+    // Writing the same part again replaces it, and the next part is 3.
+    _ = try MeetingArtifactWriter.appendRecordingPart(
+      paths: partPaths,
+      corpusRoot: root,
+      duration: 30,
+      transcript: MeetingTranscriptResult(text: "Second half, retranscribed.", status: .complete, engine: "whisper.cpp")
+    )
+    let rewritten = try String(contentsOf: paths.transcriptURL, encoding: .utf8)
+    XCTAssertEqual(MeetingArtifactWriter.transcriptParts(in: rewritten).map(\.number), [1, 2])
+    XCTAssertFalse(rewritten.contains("we agreed to ship in May"))
+    XCTAssertTrue(rewritten.contains("Second half, retranscribed."))
+    let next = try MeetingArtifactWriter.prepareRecordingPartPaths(meeting: paths, startedAt: Date())
+    XCTAssertEqual(next.recordingPart?.number, 3)
+  }
+
+  func testResumedPartReportsAFailedTranscriptionForTheMeeting() throws {
+    let root = FileManager.default.temporaryDirectory
+      .appendingPathComponent("org2-workspace-resumed-meeting-failure-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let paths = try MeetingArtifactWriter.preparePaths(corpusRoot: root, title: "Standup", recordedAt: Date())
+    let partPaths = try MeetingArtifactWriter.prepareRecordingPartPaths(meeting: paths, startedAt: Date())
+
+    // The first recording's transcript is missing; the part is still kept.
+    _ = try MeetingArtifactWriter.appendRecordingPart(
+      paths: partPaths,
+      corpusRoot: root,
+      duration: nil,
+      transcript: MeetingTranscriptResult(text: "", status: .failed, engine: "whisper.cpp", errorMessage: "model missing")
+    )
+    let transcript = try String(contentsOf: paths.transcriptURL, encoding: .utf8)
+    XCTAssertTrue(transcript.contains("The transcript of the first recording was not found."))
+    XCTAssertEqual(MeetingArtifactWriter.transcriptParts(in: transcript).map(\.number), [1, 2])
+    let note = try String(contentsOf: paths.noteURL, encoding: .utf8)
+    XCTAssertTrue(note.contains(":transcription_status: unavailable"))
+    XCTAssertTrue(note.contains("part 2: model missing"))
+  }
+
+  func testRecordingPartNamesNeverMatchMeetingTitles() {
+    XCTAssertNil(MeetingArtifactWriter.parseRecordingPartBaseName("2026-06-15-093644-planning-part-2"))
+    XCTAssertNil(MeetingArtifactWriter.parseRecordingPartBaseName("2026-06-15-093644-planning.part-1"))
+    XCTAssertNil(MeetingArtifactWriter.parseRecordingPartBaseName("2026-06-15-093644-planning.part-x"))
+    let parsed = MeetingArtifactWriter.parseRecordingPartBaseName("2026-06-15-093644-planning.part-12")
+    XCTAssertEqual(parsed?.meetingBaseName, "2026-06-15-093644-planning")
+    XCTAssertEqual(parsed?.number, 12)
+  }
+
+  func testScansInterruptedResumedPartForRecoveryIntoItsMeeting() throws {
+    let root = FileManager.default.temporaryDirectory
+      .appendingPathComponent("org2-workspace-resumed-meeting-recovery-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let paths = try MeetingArtifactWriter.preparePaths(corpusRoot: root, title: "Design review", recordedAt: Date())
+    try Data("fake audio".utf8).write(to: paths.audioURL)
+    _ = try MeetingArtifactWriter.writeArtifacts(
+      paths: paths,
+      corpusRoot: root,
+      duration: 10,
+      transcript: MeetingTranscriptResult(text: "Part one.", status: .complete, engine: "whisper.cpp")
+    )
+    let partPaths = try MeetingArtifactWriter.prepareRecordingPartPaths(meeting: paths, startedAt: Date())
+    let part = try XCTUnwrap(partPaths.recordingPart)
+    try Data("fake part audio".utf8).write(to: part.audioURL)
+    try Data("fake part system audio".utf8).write(to: part.systemAudioURL)
+    // A part whose meeting note is gone is left alone.
+    let meetings = root.appendingPathComponent("meetings", isDirectory: true)
+    try Data("orphan".utf8).write(to: meetings.appendingPathComponent("2026-01-01-090000-gone.part-2.wav"))
+
+    let recoverable = try WorkspaceStore.scanRecoverableMeetingRecordings(corpusRoot: root)
+
+    XCTAssertEqual(recoverable.count, 1)
+    let recording = try XCTUnwrap(recoverable.first)
+    XCTAssertEqual(recording.paths.recordingPart?.number, 2)
+    XCTAssertEqual(recording.paths.title, "Design review")
+    XCTAssertEqual(recording.paths.meetingID, paths.meetingID)
+    XCTAssertEqual(recording.paths.noteURL.standardizedFileURL, paths.noteURL.standardizedFileURL)
+    XCTAssertEqual(recording.paths.audioURL.standardizedFileURL, paths.audioURL.standardizedFileURL)
+    XCTAssertEqual(recording.paths.captureAudioURL.standardizedFileURL, part.audioURL.standardizedFileURL)
+    XCTAssertEqual(recording.systemAudioURL?.standardizedFileURL, part.systemAudioURL.standardizedFileURL)
+    XCTAssertFalse(WorkspaceStore.shouldRecoverMeetingRecording(recording.paths, activeRecordingPaths: partPaths))
+    XCTAssertTrue(WorkspaceStore.shouldRecoverMeetingRecording(recording.paths, activeRecordingPaths: paths))
+
+    _ = try MeetingArtifactWriter.appendRecordingPart(
+      paths: recording.paths,
+      corpusRoot: root,
+      duration: recording.duration,
+      transcript: MeetingTranscriptResult(text: "Part two.", status: .complete, engine: "whisper.cpp"),
+      systemAudioURL: recording.systemAudioURL,
+      captureSources: recording.captureSources
+    )
+    XCTAssertTrue(try WorkspaceStore.scanRecoverableMeetingRecordings(corpusRoot: root).isEmpty)
+  }
+
+  func testInterruptedMeetingIsRecoveredBeforeItsResumedPart() throws {
+    let root = FileManager.default.temporaryDirectory
+      .appendingPathComponent("org2-workspace-resumed-meeting-order-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let paths = try MeetingArtifactWriter.preparePaths(corpusRoot: root, title: "Kickoff", recordedAt: Date())
+    try Data("fake audio".utf8).write(to: paths.audioURL)
+    _ = try MeetingArtifactWriter.writeLiveMeetingNote(paths: paths, corpusRoot: root)
+    let part = try XCTUnwrap(
+      MeetingArtifactWriter.prepareRecordingPartPaths(meeting: paths, startedAt: Date()).recordingPart
+    )
+    try Data("fake part audio".utf8).write(to: part.audioURL)
+
+    let recoverable = try WorkspaceStore.scanRecoverableMeetingRecordings(corpusRoot: root)
+
+    XCTAssertEqual(recoverable.map { $0.paths.recordingPart?.number }, [nil, 2])
+  }
+
+  @MainActor
+  func testResumingFindsTheMeetingsArtifactsAndDeletesItsParts() async throws {
+    let root = FileManager.default.temporaryDirectory
+      .appendingPathComponent("org2-workspace-resumed-meeting-delete-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let paths = try MeetingArtifactWriter.preparePaths(corpusRoot: root, title: "Budget", recordedAt: Date())
+    try Data("fake audio".utf8).write(to: paths.audioURL)
+    _ = try MeetingArtifactWriter.writeArtifacts(
+      paths: paths,
+      corpusRoot: root,
+      duration: 10,
+      transcript: MeetingTranscriptResult(text: "Part one.", status: .complete, engine: "whisper.cpp")
+    )
+    let partPaths = try MeetingArtifactWriter.prepareRecordingPartPaths(meeting: paths, startedAt: Date())
+    let part = try XCTUnwrap(partPaths.recordingPart)
+    try Data("fake part audio".utf8).write(to: part.audioURL)
+    try Data("fake part system audio".utf8).write(to: part.systemAudioURL)
+    _ = try MeetingArtifactWriter.appendRecordingPart(
+      paths: partPaths,
+      corpusRoot: root,
+      duration: 5,
+      transcript: MeetingTranscriptResult(text: "Part two.", status: .complete, engine: "whisper.cpp"),
+      systemAudioURL: part.systemAudioURL
+    )
+
+    let store = try WorkspaceStore(cli: Org2CLI(repoRoot: Org2CLI.defaultRepoRoot()))
+    store.setCorpusRoot(root)
+    await store.refreshMeetings()
+    XCTAssertEqual(store.meetings.count, 1)
+    let meeting = try XCTUnwrap(store.meetings.first)
+    let resolved = try XCTUnwrap(WorkspaceStore.meetingArtifactPaths(for: meeting, corpusRoot: root))
+    XCTAssertEqual(resolved.meetingID, paths.meetingID)
+    XCTAssertEqual(resolved.baseName, paths.baseName)
+    XCTAssertEqual(resolved.audioURL.standardizedFileURL, paths.audioURL.standardizedFileURL)
+    XCTAssertEqual(resolved.transcriptURL.standardizedFileURL, paths.transcriptURL.standardizedFileURL)
+    XCTAssertEqual(
+      try MeetingArtifactWriter.prepareRecordingPartPaths(meeting: resolved, startedAt: Date()).recordingPart?.number,
+      3
+    )
+
+    store.selectedMeetingID = meeting.id
+    XCTAssertEqual(store.selectedMeetingForResumedRecording?.id, meeting.id)
+    await store.deleteMeeting(meeting)
+    XCTAssertFalse(FileManager.default.fileExists(atPath: part.audioURL.path))
+    XCTAssertFalse(FileManager.default.fileExists(atPath: part.systemAudioURL.path))
+    XCTAssertFalse(FileManager.default.fileExists(atPath: paths.noteURL.path))
+  }
+
+  func testMeetingNotesOutsideTheMeetingsFolderCannotBeResumed() throws {
+    let root = FileManager.default.temporaryDirectory
+      .appendingPathComponent("org2-workspace-resumed-meeting-outside-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let note = root.appendingPathComponent("notes.org")
+    try "* Meeting: Elsewhere\n".write(to: note, atomically: true, encoding: .utf8)
+    let item = MeetingWorkspaceItem(
+      title: "Elsewhere",
+      file: note.path,
+      recordedAt: nil,
+      modifiedAt: nil,
+      audioArtifact: nil,
+      transcriptArtifact: nil,
+      transcriptionStatus: nil,
+      idValue: nil
+    )
+    XCTAssertNil(WorkspaceStore.meetingArtifactPaths(for: item, corpusRoot: root))
+  }
+
   func testMeetingRecorderMeterNormalizesAudioPower() {
     XCTAssertEqual(MeetingAudioRecorder.normalizedMeterLevel(fromDecibels: -80), 0)
     XCTAssertEqual(MeetingAudioRecorder.normalizedMeterLevel(fromDecibels: 0), 1)

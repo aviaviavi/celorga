@@ -3855,6 +3855,9 @@ public final class WorkspaceStore {
   var aiChatConfigurationFallbackNoticesByThreadID: [UUID: String] = [:]
   var activeMeetingRecording: PendingMeetingRecording?
   var meetingRecordingRecoveryExclusionPaths: MeetingArtifactPaths?
+  /// The last queued transcription and write for each meeting note, keyed by
+  /// note path, so resumed parts of a meeting finish in order.
+  @ObservationIgnored var meetingFinishTasks: [String: (id: UUID, task: Task<Void, Never>)] = [:]
   var activeMeetingProcessingCount = 0 {
     didSet {
       isProcessingMeeting = activeMeetingProcessingCount > 0

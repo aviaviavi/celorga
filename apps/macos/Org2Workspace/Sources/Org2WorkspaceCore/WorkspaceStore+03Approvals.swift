@@ -1988,6 +1988,16 @@ extension WorkspaceStore {
     ) { execution in
       _ = try execution.authorizeDescendant(paths.noteURL, ofDeclaredDirectory: directory)
       _ = try execution.authorizeDescendant(paths.transcriptURL, ofDeclaredDirectory: directory)
+      if paths.recordingPart != nil {
+        return try MeetingArtifactWriter.appendRecordingPart(
+          paths: paths,
+          corpusRoot: corpusRoot,
+          duration: duration,
+          transcript: transcript,
+          systemAudioURL: systemAudioURL,
+          captureSources: captureSources
+        )
+      }
       return try MeetingArtifactWriter.writeArtifacts(
         paths: paths,
         corpusRoot: corpusRoot,
@@ -2037,52 +2047,112 @@ extension WorkspaceStore {
       if let calendarEvent {
         paths.calendar = MeetingCalendarContext(event: calendarEvent)
       }
-      // The recorder creates its audio file before either capture stream has
-      // fully started. Exclude that path immediately so a concurrent meeting
-      // refresh cannot mistake the live file for an interrupted recording.
-      meetingRecordingRecoveryExclusionPaths = paths
-      cancelMeetingSystemAudioRecovery()
-      meetingSystemAudioRecoverySuppressed = false
-      // A prior interrupted stop must never poison the next meeting. Explicitly
-      // tear down any leftover ScreenCaptureKit stream and writer before
-      // starting the microphone or creating the new system-audio artifact.
-      await meetingSystemAudioRecorder.discardRecording()
-      try await meetingRecorder.startRecording(to: paths.audioURL)
-      let systemAudioStartError: String?
-      do {
-        try await startMeetingSystemAudioRecordingWithRetry(to: paths.systemAudioURL)
-        isCapturingSystemAudio = true
-        meetingSystemAudioStatusText = "System audio recording"
-        systemAudioStartError = nil
-      } catch {
-        isCapturingSystemAudio = false
-        meetingSystemAudioStatusText = "System audio unavailable: \(error.localizedDescription)"
-        systemAudioStartError = error.localizedDescription
-      }
-      activeMeetingRecording = PendingMeetingRecording(
-        paths: paths,
-        capturesSystemAudio: systemAudioStartError == nil,
-        systemAudioStartError: systemAudioStartError
-      )
-      isRecordingMeeting = true
-      dismissCalendarRecordingPrompt()
-      isMeetingRecordingPaused = false
-      startMeetingInputMetering()
+      try await beginMeetingCapture(paths: paths)
       // Starting a recording never switches pages; the live note opens
       // beside the meeting list only when Meetings is already showing.
       meetingStatusText = "Recording \(paths.title)"
       statusText = meetingStatusText
       await openLiveMeetingNote(paths: paths, corpusRoot: corpusRoot)
     } catch {
-      meetingRecordingRecoveryExclusionPaths = nil
-      isCapturingSystemAudio = false
-      isMeetingRecordingPaused = false
-      meetingSystemAudioStatusText = "System audio not recording"
-      stopMeetingInputMetering()
-      errorText = error.localizedDescription
-      meetingStatusText = "Recording failed: \(error.localizedDescription)"
-      statusText = "Recording failed"
+      meetingCaptureDidFailToStart(error)
     }
+  }
+
+  /// Records another part into a meeting whose recording stopped, whether
+  /// it was stopped on purpose, interrupted, or cut off when the app quit.
+  /// The part's transcript is added to the same meeting note and transcript
+  /// once it stops; notes already in the meeting note are kept.
+  public func resumeRecording(into meeting: MeetingWorkspaceItem) async {
+    guard let corpusRoot else {
+      statusText = "No corpus selected"
+      return
+    }
+    guard !isRecordingMeeting else {
+      meetingStatusText = "A meeting is already recording"
+      return
+    }
+    guard let meetingPaths = Self.meetingArtifactPaths(for: meeting, corpusRoot: corpusRoot) else {
+      meetingStatusText = "Can't resume \(Org2Display.cleanInline(meeting.title)): its note is not in meetings/"
+      statusText = meetingStatusText
+      return
+    }
+    // A part is added to the meeting's transcript. If the first recording
+    // still needs recovering, transcribe it first so the part cannot take
+    // its place.
+    guard FileManager.default.fileExists(atPath: meetingPaths.transcriptURL.path)
+      || hasPendingMeetingFinish(noteURL: meetingPaths.noteURL)
+    else {
+      meetingStatusText = "Can't resume yet: \(Org2Display.cleanInline(meeting.title)) is waiting to be transcribed. Refresh Meetings to recover it first."
+      statusText = meetingStatusText
+      return
+    }
+
+    do {
+      let startedAt = Date()
+      let directory = Self.meetingArtifactsDirectory(corpusRoot: corpusRoot)
+      let paths = try await documentMutationLane.perform(
+        rootPath: corpusRoot.path,
+        resourcePaths: [directory.path]
+      ) { execution in
+        _ = try execution.authorizeDescendant(meetingPaths.noteURL, ofDeclaredDirectory: directory)
+        return try MeetingArtifactWriter.prepareRecordingPartPaths(meeting: meetingPaths, startedAt: startedAt)
+      }
+      try await beginMeetingCapture(paths: paths)
+      let partNumber = paths.recordingPart?.number ?? 2
+      meetingStatusText = "Recording \(paths.title) (part \(partNumber))"
+      statusText = meetingStatusText
+      // Reopen the meeting note so notes can continue during the meeting.
+      presentLiveMeetingNote(meeting)
+    } catch {
+      meetingCaptureDidFailToStart(error)
+    }
+  }
+
+  /// Starts the microphone and, when available, system audio for a new
+  /// meeting or a resumed part.
+  private func beginMeetingCapture(paths: MeetingArtifactPaths) async throws {
+    // The recorder creates its audio file before either capture stream has
+    // fully started. Exclude that path immediately so a concurrent meeting
+    // refresh cannot mistake the live file for an interrupted recording.
+    meetingRecordingRecoveryExclusionPaths = paths
+    cancelMeetingSystemAudioRecovery()
+    meetingSystemAudioRecoverySuppressed = false
+    // A prior interrupted stop must never poison the next meeting. Explicitly
+    // tear down any leftover ScreenCaptureKit stream and writer before
+    // starting the microphone or creating the new system-audio artifact.
+    await meetingSystemAudioRecorder.discardRecording()
+    try await meetingRecorder.startRecording(to: paths.captureAudioURL)
+    let systemAudioStartError: String?
+    do {
+      try await startMeetingSystemAudioRecordingWithRetry(to: paths.captureSystemAudioURL)
+      isCapturingSystemAudio = true
+      meetingSystemAudioStatusText = "System audio recording"
+      systemAudioStartError = nil
+    } catch {
+      isCapturingSystemAudio = false
+      meetingSystemAudioStatusText = "System audio unavailable: \(error.localizedDescription)"
+      systemAudioStartError = error.localizedDescription
+    }
+    activeMeetingRecording = PendingMeetingRecording(
+      paths: paths,
+      capturesSystemAudio: systemAudioStartError == nil,
+      systemAudioStartError: systemAudioStartError
+    )
+    isRecordingMeeting = true
+    dismissCalendarRecordingPrompt()
+    isMeetingRecordingPaused = false
+    startMeetingInputMetering()
+  }
+
+  private func meetingCaptureDidFailToStart(_ error: Error) {
+    meetingRecordingRecoveryExclusionPaths = nil
+    isCapturingSystemAudio = false
+    isMeetingRecordingPaused = false
+    meetingSystemAudioStatusText = "System audio not recording"
+    stopMeetingInputMetering()
+    errorText = error.localizedDescription
+    meetingStatusText = "Recording failed: \(error.localizedDescription)"
+    statusText = "Recording failed"
   }
 
   /// Creates the meeting note as recording starts and opens it beside the
@@ -2168,10 +2238,10 @@ extension WorkspaceStore {
           let result = try await meetingSystemAudioRecorder.stopRecordingWithResult()
           systemAudioCaptureError = result.captureErrorDescription
           if result.hasCapturedAudio {
-            systemAudioURL = recording.paths.systemAudioURL
+            systemAudioURL = recording.paths.captureSystemAudioURL
           } else {
             try? await removeMeetingArtifacts(
-              [recording.paths.systemAudioURL],
+              [recording.paths.captureSystemAudioURL],
               corpusRoot: corpusRoot
             )
             systemAudioCaptureError = "No system audio samples were captured."
@@ -2179,11 +2249,11 @@ extension WorkspaceStore {
         } catch {
           // A writer failure may still leave useful diagnostic or recoverable
           // media. Keep any non-empty artifact instead of destroying it.
-          if Self.fileHasContent(recording.paths.systemAudioURL) {
-            systemAudioURL = recording.paths.systemAudioURL
+          if Self.fileHasContent(recording.paths.captureSystemAudioURL) {
+            systemAudioURL = recording.paths.captureSystemAudioURL
           } else {
             try? await removeMeetingArtifacts(
-              [recording.paths.systemAudioURL],
+              [recording.paths.captureSystemAudioURL],
               corpusRoot: corpusRoot
             )
           }
@@ -2197,7 +2267,7 @@ extension WorkspaceStore {
       stopMeetingInputMetering()
       guard isCurrentAIChatCorpusContext(context) else {
         meetingRecordingRecoveryExclusionPaths = nil
-        Task { [weak self] in
+        enqueueMeetingFinish(noteURL: recording.paths.noteURL) { [weak self] in
           await self?.finishStoppedMeetingRecording(
             recording,
             corpusRoot: corpusRoot,
@@ -2216,7 +2286,9 @@ extension WorkspaceStore {
         title: recording.paths.title,
         audioDuration: duration
       )
-      Task { [weak self] in
+      // Parts of one meeting finish in order, so a resumed part is added
+      // after the earlier recording's transcript is written.
+      enqueueMeetingFinish(noteURL: recording.paths.noteURL) { [weak self] in
         await self?.finishStoppedMeetingRecording(
           recording,
           corpusRoot: corpusRoot,
@@ -2316,7 +2388,7 @@ extension WorkspaceStore {
 
     do {
       let transcript = await transcribeRecordedMeetingAudio(
-        microphoneAudioURL: recording.paths.audioURL,
+        microphoneAudioURL: recording.paths.captureAudioURL,
         systemAudioURL: systemAudioURL,
         systemAudioCaptureError: systemAudioCaptureError
       )
@@ -2339,7 +2411,9 @@ extension WorkspaceStore {
         systemAudioURL: systemAudioURL
       )
       guard isCurrentAIChatCorpusContext(context) else { return }
-      meetingTitleDraft = ""
+      if paths.recordingPart == nil {
+        meetingTitleDraft = ""
+      }
       meetingSystemAudioStatusText = systemAudioURL == nil
         ? "System audio not captured"
         : "System audio saved"
@@ -2417,8 +2491,10 @@ extension WorkspaceStore {
       }
       let processingID = Self.meetingProcessingID(for: recording.paths)
       guard !activeMeetingProcessingIDs.contains(processingID) else { continue }
-      let relativeAudio = MeetingArtifactWriter.relativePath(from: corpusRoot, to: recording.paths.audioURL)
-      guard !knownAudioArtifacts.contains(relativeAudio) else { continue }
+      if recording.paths.recordingPart == nil {
+        let relativeAudio = MeetingArtifactWriter.relativePath(from: corpusRoot, to: recording.paths.audioURL)
+        guard !knownAudioArtifacts.contains(relativeAudio) else { continue }
+      }
 
       beginMeetingProcessing(
         paths: recording.paths,
@@ -2428,7 +2504,7 @@ extension WorkspaceStore {
         title: recording.paths.title,
         audioDuration: recording.duration
       )
-      Task { [weak self] in
+      enqueueMeetingFinish(noteURL: recording.paths.noteURL) { [weak self] in
         await self?.finishRecoveredMeetingRecording(
           recording,
           corpusRoot: corpusRoot,
@@ -2453,7 +2529,7 @@ extension WorkspaceStore {
     }
 
     let transcript = await transcribeRecordedMeetingAudio(
-      microphoneAudioURL: recording.paths.audioURL,
+      microphoneAudioURL: recording.paths.captureAudioURL,
       systemAudioURL: recording.systemAudioURL,
       systemAudioCaptureError: recording.systemAudioCaptureError
     )

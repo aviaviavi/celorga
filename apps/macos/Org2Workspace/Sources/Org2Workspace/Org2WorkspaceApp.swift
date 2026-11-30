@@ -222,6 +222,13 @@ struct Org2WorkspaceApp: App {
         .keyboardShortcut("m", modifiers: [.command, .shift])
         .disabled(store.corpusRoot == nil || store.isProcessingMeeting)
 
+        Button("Resume Meeting Recording") {
+          if let meeting = store.selectedMeetingForResumedRecording {
+            Task { await store.resumeRecording(into: meeting) }
+          }
+        }
+        .disabled(store.selectedMeetingForResumedRecording == nil)
+
         Button("Import Meeting Audio...") {
           store.promptAndImportMeetingAudio()
         }

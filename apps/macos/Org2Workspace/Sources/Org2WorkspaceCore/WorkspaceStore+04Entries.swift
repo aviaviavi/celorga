@@ -284,11 +284,18 @@ extension WorkspaceStore {
 
   public var pendingMeetingProcessingItems: [MeetingProcessingItem] {
     let existingMeetingIDs = Set(meetings.map(Self.meetingProcessingID(for:)))
-    return processingMeetings.filter { !existingMeetingIDs.contains($0.id) }
+    return processingMeetings.filter { !existingMeetingIDs.contains(Self.meetingProcessingMeetingID($0.id)) }
   }
 
   public func isMeetingProcessing(_ meeting: MeetingWorkspaceItem) -> Bool {
-    activeMeetingProcessingIDs.contains(Self.meetingProcessingID(for: meeting))
+    let meetingID = Self.meetingProcessingID(for: meeting)
+    return activeMeetingProcessingIDs.contains { Self.meetingProcessingMeetingID($0) == meetingID }
+  }
+
+  /// The selected meeting, when another recording can be resumed into it.
+  public var selectedMeetingForResumedRecording: MeetingWorkspaceItem? {
+    guard corpusRoot != nil, !isRecordingMeeting, let selectedMeetingID else { return nil }
+    return meetings.first { $0.id == selectedMeetingID }
   }
 
   public func select(_ location: WorkspaceLocation, surface: WorkspaceSurface? = nil) {

@@ -638,7 +638,7 @@ extension WorkspaceStore {
           !meetingSystemAudioRecoverySuppressed,
           isRecordingMeeting,
           !isMeetingRecordingPaused,
-          let recordingPath = activeMeetingRecording?.paths.systemAudioURL.path
+          let recordingPath = activeMeetingRecording?.paths.captureSystemAudioURL.path
     else {
       return
     }
@@ -660,7 +660,7 @@ extension WorkspaceStore {
         guard !Task.isCancelled,
               self.isRecordingMeeting,
               !self.isMeetingRecordingPaused,
-              self.activeMeetingRecording?.paths.systemAudioURL.path == recordingPath
+              self.activeMeetingRecording?.paths.captureSystemAudioURL.path == recordingPath
         else {
           self.meetingSystemAudioRecoveryTask = nil
           return
@@ -1187,11 +1187,94 @@ extension WorkspaceStore {
   }
 
   nonisolated static func meetingProcessingID(for paths: MeetingArtifactPaths) -> String {
-    paths.noteURL.standardizedFileURL.path
+    let noteID = paths.noteURL.standardizedFileURL.path
+    guard let part = paths.recordingPart else { return noteID }
+    return noteID + meetingPartProcessingIDSeparator + String(part.number)
   }
 
   nonisolated static func meetingProcessingID(for item: MeetingWorkspaceItem) -> String {
     URL(fileURLWithPath: item.file).standardizedFileURL.path
+  }
+
+  /// Separates a meeting's processing ID from a resumed part's number, so
+  /// each part is tracked on its own while it is transcribed.
+  nonisolated static let meetingPartProcessingIDSeparator = "#part-"
+
+  /// The meeting a processing ID belongs to, without any part number.
+  nonisolated static func meetingProcessingMeetingID(_ processingID: String) -> String {
+    guard let separator = processingID.range(of: meetingPartProcessingIDSeparator, options: .backwards) else {
+      return processingID
+    }
+    return String(processingID[..<separator.lowerBound])
+  }
+
+  /// Runs a finished recording's transcription and write after any earlier
+  /// recording of the same meeting, so a resumed part is always added to
+  /// the transcript the earlier recording wrote.
+  func enqueueMeetingFinish(
+    noteURL: URL,
+    _ operation: @escaping @MainActor () async -> Void
+  ) {
+    let key = noteURL.standardizedFileURL.path
+    let previous = meetingFinishTasks[key]?.task
+    let id = UUID()
+    let task = Task { @MainActor [weak self] in
+      await previous?.value
+      await operation()
+      if self?.meetingFinishTasks[key]?.id == id {
+        self?.meetingFinishTasks.removeValue(forKey: key)
+      }
+    }
+    meetingFinishTasks[key] = (id, task)
+  }
+
+  func hasPendingMeetingFinish(noteURL: URL) -> Bool {
+    meetingFinishTasks[noteURL.standardizedFileURL.path] != nil
+  }
+
+  /// The meeting's own note, audio, and transcript paths, used to record
+  /// another part into it. Nil when the note is not in the corpus's
+  /// `meetings/` directory.
+  nonisolated static func meetingArtifactPaths(
+    for meeting: MeetingWorkspaceItem,
+    corpusRoot: URL
+  ) -> MeetingArtifactPaths? {
+    let directory = corpusRoot.standardizedFileURL.appendingPathComponent("meetings", isDirectory: true)
+    let noteURL = URL(fileURLWithPath: meeting.file).standardizedFileURL
+    guard noteURL.deletingLastPathComponent().standardizedFileURL.path == directory.standardizedFileURL.path,
+          FileManager.default.fileExists(atPath: noteURL.path)
+    else {
+      return nil
+    }
+    let baseName = noteURL.deletingPathExtension().lastPathComponent
+    func artifactURL(_ artifact: String?) -> URL? {
+      guard let artifact = artifact?.trimmingCharacters(in: .whitespacesAndNewlines), !artifact.isEmpty else {
+        return nil
+      }
+      return artifact.hasPrefix("/")
+        ? URL(fileURLWithPath: artifact)
+        : corpusRoot.appendingPathComponent(artifact)
+    }
+    let recordedAt = meeting.recordedAt.flatMap { raw -> Date? in
+      let formatter = ISO8601DateFormatter()
+      formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+      if let date = formatter.date(from: raw) { return date }
+      formatter.formatOptions = [.withInternetDateTime]
+      return formatter.date(from: raw)
+    }
+    return MeetingArtifactPaths(
+      meetingID: meeting.idValue ?? UUID().uuidString.lowercased(),
+      title: meeting.title,
+      recordedAt: recordedAt ?? meeting.modifiedAt ?? Date(),
+      baseName: baseName,
+      noteURL: noteURL,
+      audioURL: artifactURL(meeting.audioArtifact)
+        ?? directory.appendingPathComponent("\(baseName).wav"),
+      systemAudioURL: artifactURL(meeting.systemAudioArtifact)
+        ?? directory.appendingPathComponent("\(baseName).system.m4a"),
+      transcriptURL: artifactURL(meeting.transcriptArtifact)
+        ?? OrgDocumentDefaults.url(in: directory, baseName: "\(baseName).transcript")
+    )
   }
 
   nonisolated static func shouldRecoverMeetingRecording(
@@ -1229,9 +1312,17 @@ extension WorkspaceStore {
   }
 
   func meetingArtifactURLs(for meeting: MeetingWorkspaceItem, corpusRoot: URL) -> [URL] {
-    var urls: [URL] = [URL(fileURLWithPath: meeting.file)]
+    let noteURL = URL(fileURLWithPath: meeting.file)
+    var urls: [URL] = [noteURL]
     for artifact in [meeting.audioArtifact, meeting.systemAudioArtifact, meeting.transcriptArtifact].compactMap(\.self) {
       urls.append(url(forMeetingArtifact: artifact, corpusRoot: corpusRoot))
+    }
+    // Audio of parts recorded after resuming the meeting.
+    let directory = noteURL.deletingLastPathComponent()
+    let partPrefix = "\(noteURL.deletingPathExtension().lastPathComponent).part-"
+    for name in (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+    where name.hasPrefix(partPrefix) {
+      urls.append(directory.appendingPathComponent(name))
     }
     var seen: Set<String> = []
     return urls.filter { url in
@@ -1939,6 +2030,19 @@ extension WorkspaceStore {
     var recoverable: [RecoverableMeetingRecording] = []
     for audioURL in primaryAudioFiles {
       let baseName = audioURL.deletingPathExtension().lastPathComponent
+      if let part = MeetingArtifactWriter.parseRecordingPartBaseName(baseName) {
+        if let recording = recoverableMeetingRecordingPart(
+          audioURL: audioURL,
+          meetingBaseName: part.meetingBaseName,
+          number: part.number,
+          systemAudioURL: systemAudioFilesByBaseName[baseName],
+          meetingsDirectory: meetingsDirectory,
+          corpusRoot: corpusRoot
+        ) {
+          recoverable.append(recording)
+        }
+        continue
+      }
       let noteURL = OrgDocumentDefaults.url(in: meetingsDirectory, baseName: baseName, fileManager: fileManager)
       let transcriptURL = OrgDocumentDefaults.url(in: meetingsDirectory, baseName: "\(baseName).transcript", fileManager: fileManager)
       let existingTranscripts = OrgDocumentDefaults.candidateURLs(in: meetingsDirectory, baseName: "\(baseName).transcript")
@@ -1990,12 +2094,77 @@ extension WorkspaceStore {
       ))
     }
 
-    return recoverable.sorted {
+    let sorted = recoverable.sorted {
       if $0.paths.recordedAt != $1.paths.recordedAt {
         return $0.paths.recordedAt > $1.paths.recordedAt
       }
+      let leftPart = $0.paths.recordingPart?.number ?? 1
+      let rightPart = $1.paths.recordingPart?.number ?? 1
+      if leftPart != rightPart { return leftPart < rightPart }
       return $0.paths.title.localizedCaseInsensitiveCompare($1.paths.title) == .orderedAscending
     }
+    // A meeting's own recording is recovered before any of its resumed
+    // parts, which are added to the transcript it writes.
+    return sorted.filter { $0.paths.recordingPart == nil } + sorted.filter { $0.paths.recordingPart != nil }
+  }
+
+  /// A resumed part whose recording was cut off before its transcript was
+  /// added to the meeting. Nil once the meeting's transcript lists the
+  /// part's audio, or when the meeting note no longer exists.
+  nonisolated private static func recoverableMeetingRecordingPart(
+    audioURL: URL,
+    meetingBaseName: String,
+    number: Int,
+    systemAudioURL: URL?,
+    meetingsDirectory: URL,
+    corpusRoot: URL
+  ) -> RecoverableMeetingRecording? {
+    let fileManager = FileManager.default
+    guard let noteURL = OrgDocumentDefaults.candidateURLs(in: meetingsDirectory, baseName: meetingBaseName)
+      .first(where: { fileManager.fileExists(atPath: $0.path) }),
+      let prefix = try? readPrefix(noteURL, maxBytes: 96 * 1024)
+    else {
+      return nil
+    }
+    let title = aiChatTitle(from: prefix, fallback: "").title
+      .replacingOccurrences(of: #"^Meeting:\s*"#, with: "", options: .regularExpression)
+    let item = MeetingWorkspaceItem(
+      title: title.isEmpty ? titleFromMeetingSlug(meetingBaseName) : title,
+      file: noteURL.path,
+      recordedAt: meetingProperty("recorded_at", in: prefix),
+      modifiedAt: nil,
+      audioArtifact: meetingProperty("audio_artifact", in: prefix),
+      systemAudioArtifact: meetingProperty("system_audio_artifact", in: prefix),
+      transcriptArtifact: meetingProperty("transcript_artifact", in: prefix),
+      transcriptionStatus: meetingProperty("transcription_status", in: prefix),
+      idValue: meetingNodeID(in: prefix)
+    )
+    guard let meetingPaths = meetingArtifactPaths(for: item, corpusRoot: corpusRoot) else { return nil }
+    let relativeAudio = MeetingArtifactWriter.relativePath(from: corpusRoot, to: audioURL)
+    if let transcript = try? String(contentsOf: meetingPaths.transcriptURL, encoding: .utf8),
+       MeetingArtifactWriter.transcriptParts(in: transcript).contains(where: {
+         $0.properties["audio_artifact"] == relativeAudio
+       }) {
+      return nil
+    }
+    let values = try? audioURL.resourceValues(forKeys: [.creationDateKey, .contentModificationDateKey])
+    var paths = meetingPaths
+    paths.recordingPart = MeetingRecordingPart(
+      number: number,
+      startedAt: values?.creationDate ?? values?.contentModificationDate ?? Date(),
+      audioURL: audioURL,
+      systemAudioURL: systemAudioURL
+        ?? meetingsDirectory.appendingPathComponent(
+          "\(MeetingArtifactWriter.recordingPartBaseName(meetingBaseName: meetingBaseName, number: number)).system.m4a"
+        )
+    )
+    return RecoverableMeetingRecording(
+      paths: paths,
+      duration: MeetingArtifactWriter.audioDuration(at: audioURL),
+      systemAudioURL: systemAudioURL,
+      systemAudioCaptureError: nil,
+      captureSources: systemAudioURL == nil ? "recovered_audio" : "recovered_audio, system_audio"
+    )
   }
 
   nonisolated private static func recoverableMeetingTitleAndDate(

@@ -1700,6 +1700,15 @@ struct MeetingsView: View {
             Label("Record", systemImage: "record.circle")
           }
           .disabled(store.corpusRoot == nil)
+
+          if let meeting = store.selectedMeetingForResumedRecording {
+            Button {
+              Task { await store.resumeRecording(into: meeting) }
+            } label: {
+              Label("Resume Recording", systemImage: "arrow.clockwise.circle")
+            }
+            .help("Record more of \(Org2Display.cleanInline(meeting.title)) into the same meeting note")
+          }
         }
 
         Button {
@@ -1798,6 +1807,12 @@ struct MeetingsView: View {
                     ) {
                       Label("Open", systemImage: "waveform.and.mic")
                     }
+                    Button {
+                      Task { await store.resumeRecording(into: meeting) }
+                    } label: {
+                      Label("Resume Recording", systemImage: "arrow.clockwise.circle")
+                    }
+                    .disabled(store.corpusRoot == nil || store.isRecordingMeeting)
                     Divider()
                     Button(role: .destructive) {
                       store.confirmAndDeleteMeeting(meeting)

@@ -29,6 +29,42 @@ public struct MeetingArtifactPaths: Sendable {
   public let transcriptURL: URL
   /// The synced calendar event this recording belongs to, when known.
   public var calendar: MeetingCalendarContext? = nil
+  /// Set when these paths record a later part of an existing meeting. The
+  /// note and transcript URLs then belong to the meeting, and the audio URLs
+  /// to this part.
+  public var recordingPart: MeetingRecordingPart? = nil
+}
+
+/// A recording resumed into an existing meeting after an earlier recording
+/// stopped. Part 1 is the meeting's original recording.
+public struct MeetingRecordingPart: Equatable, Sendable {
+  public let number: Int
+  public let startedAt: Date
+  public let audioURL: URL
+  public let systemAudioURL: URL
+
+  public init(number: Int, startedAt: Date, audioURL: URL, systemAudioURL: URL) {
+    self.number = number
+    self.startedAt = startedAt
+    self.audioURL = audioURL
+    self.systemAudioURL = systemAudioURL
+  }
+}
+
+extension MeetingArtifactPaths {
+  /// The microphone file this recording writes: the meeting's own audio, or
+  /// the resumed part's.
+  public var captureAudioURL: URL { recordingPart?.audioURL ?? audioURL }
+  /// The system-audio file this recording writes.
+  public var captureSystemAudioURL: URL { recordingPart?.systemAudioURL ?? systemAudioURL }
+}
+
+/// One recording's section of a meeting transcript artifact.
+public struct MeetingTranscriptPart: Equatable, Sendable {
+  public let number: Int
+  public let text: String
+  /// Property drawer values keyed by lowercased property name.
+  public let properties: [String: String]
 }
 
 public struct MeetingTranscriptResult: Sendable {
@@ -294,6 +330,349 @@ public enum MeetingArtifactWriter {
     )
   }
 
+  // MARK: Resumed recordings
+
+  /// The file-name stem of a resumed part's audio, such as
+  /// `2026-06-11-210000-sync.part-2`. Meeting slugs never contain a dot, so
+  /// the `.part-N` suffix cannot be mistaken for part of a title.
+  public static func recordingPartBaseName(meetingBaseName: String, number: Int) -> String {
+    "\(meetingBaseName).part-\(number)"
+  }
+
+  /// Splits a resumed part's audio stem into the meeting's stem and the
+  /// part number, or returns nil for a meeting's own audio.
+  public static func parseRecordingPartBaseName(_ baseName: String) -> (meetingBaseName: String, number: Int)? {
+    guard let marker = baseName.range(of: ".part-", options: .backwards) else { return nil }
+    let meetingBaseName = String(baseName[..<marker.lowerBound])
+    let digits = baseName[marker.upperBound...]
+    guard !meetingBaseName.isEmpty,
+          !digits.isEmpty,
+          digits.allSatisfy({ $0.isASCII && $0.isNumber }),
+          let number = Int(digits),
+          number >= 2
+    else {
+      return nil
+    }
+    return (meetingBaseName, number)
+  }
+
+  /// Paths for recording another part into an existing meeting after its
+  /// recording stopped. The new audio goes beside the meeting's own files;
+  /// the note and transcript stay the meeting's.
+  public static func prepareRecordingPartPaths(
+    meeting paths: MeetingArtifactPaths,
+    startedAt: Date,
+    audioExtension: String = "wav",
+    systemAudioExtension: String = "m4a"
+  ) throws -> MeetingArtifactPaths {
+    let fileManager = FileManager.default
+    let directory = paths.noteURL.deletingLastPathComponent()
+    try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+
+    var usedNumbers = Set<Int>()
+    let partPrefix = "\(paths.baseName).part-"
+    for name in (try? fileManager.contentsOfDirectory(atPath: directory.path)) ?? [] where name.hasPrefix(partPrefix) {
+      let digits = name.dropFirst(partPrefix.count).prefix(while: { $0.isASCII && $0.isNumber })
+      if let number = Int(digits) { usedNumbers.insert(number) }
+    }
+    if let transcript = try? String(contentsOf: paths.transcriptURL, encoding: .utf8) {
+      usedNumbers.formUnion(transcriptParts(in: transcript).map(\.number))
+    }
+    var number = 2
+    while usedNumbers.contains(number) { number += 1 }
+
+    let partBaseName = recordingPartBaseName(meetingBaseName: paths.baseName, number: number)
+    var partPaths = paths
+    partPaths.recordingPart = MeetingRecordingPart(
+      number: number,
+      startedAt: startedAt,
+      audioURL: directory.appendingPathComponent("\(partBaseName).\(audioExtension)"),
+      systemAudioURL: directory.appendingPathComponent("\(partBaseName).system.\(systemAudioExtension)")
+    )
+    return partPaths
+  }
+
+  /// Adds a resumed part's transcript to the meeting's transcript artifact
+  /// and refreshes the meeting note from all parts. Notes written in the
+  /// meeting note are kept, as for a live recording. Writing the same part
+  /// again replaces its section instead of repeating it.
+  public static func appendRecordingPart(
+    paths: MeetingArtifactPaths,
+    corpusRoot: URL,
+    duration: TimeInterval?,
+    transcript: MeetingTranscriptResult,
+    systemAudioURL: URL? = nil,
+    captureSources: String? = nil
+  ) throws -> MeetingArtifactBundle {
+    guard let part = paths.recordingPart else {
+      return try writeArtifacts(
+        paths: paths,
+        corpusRoot: corpusRoot,
+        duration: duration,
+        transcript: transcript,
+        systemAudioURL: systemAudioURL,
+        captureSources: captureSources
+      )
+    }
+    let fileManager = FileManager.default
+    try fileManager.createDirectory(
+      at: paths.noteURL.deletingLastPathComponent(),
+      withIntermediateDirectories: true
+    )
+
+    var lines: [String]
+    if let existing = try? String(contentsOf: paths.transcriptURL, encoding: .utf8),
+       !transcriptSections(in: existing.components(separatedBy: "\n")).isEmpty {
+      lines = existing.components(separatedBy: "\n")
+    } else {
+      lines = missingFirstPartTranscriptArtifact(paths: paths).components(separatedBy: "\n")
+    }
+    if let replaced = transcriptSections(in: lines).first(where: { $0.number == part.number && $0.number > 1 }) {
+      lines.removeSubrange(replaced.range)
+    }
+    lines = trimmingTrailingBlankLines(lines)
+    lines.append("")
+    lines.append(contentsOf: transcriptPartSection(
+      paths: paths,
+      part: part,
+      corpusRoot: corpusRoot,
+      duration: duration,
+      transcript: transcript,
+      systemAudioURL: systemAudioURL,
+      captureSources: captureSources ?? defaultCaptureSources(systemAudioURL: systemAudioURL)
+    ).components(separatedBy: "\n"))
+    let artifactText = trimmingTrailingBlankLines(lines).joined(separator: "\n") + "\n"
+    try artifactText.write(to: paths.transcriptURL, atomically: true, encoding: .utf8)
+
+    let parts = transcriptParts(in: artifactText)
+    let combined = combinedTranscript(parts)
+    let meetingSystemAudioURL = fileManager.fileExists(atPath: paths.systemAudioURL.path) ? paths.systemAudioURL : nil
+    let generatedNote = buildMeetingNote(
+      paths: paths,
+      corpusRoot: corpusRoot,
+      duration: combinedDuration(parts),
+      transcript: combined,
+      systemAudioURL: meetingSystemAudioURL,
+      captureSources: combinedCaptureSources(parts),
+      recordingParts: parts.count
+    )
+    let noteText: String
+    if let existingNote = try? String(contentsOf: paths.noteURL, encoding: .utf8) {
+      noteText = mergeMeetingNote(existing: existingNote, generated: generatedNote)
+    } else {
+      noteText = generatedNote
+    }
+    try noteText.write(to: paths.noteURL, atomically: true, encoding: .utf8)
+
+    let item = MeetingWorkspaceItem(
+      title: paths.title,
+      file: paths.noteURL.path,
+      line: 1,
+      recordedAt: isoTimestamp(paths.recordedAt),
+      modifiedAt: Date(),
+      audioArtifact: relativePath(from: corpusRoot, to: paths.audioURL),
+      systemAudioArtifact: meetingSystemAudioURL.map { relativePath(from: corpusRoot, to: $0) },
+      transcriptArtifact: relativePath(from: corpusRoot, to: paths.transcriptURL),
+      transcriptionStatus: combined.status.rawValue,
+      idValue: paths.meetingID,
+      calendarEventID: paths.calendar?.event.eventId
+    )
+    return MeetingArtifactBundle(
+      item: item,
+      noteURL: paths.noteURL,
+      audioURL: part.audioURL,
+      systemAudioURL: systemAudioURL,
+      transcriptURL: paths.transcriptURL
+    )
+  }
+
+  /// The recordings in a meeting transcript artifact, in order. Part 1 is
+  /// the artifact's first heading; resumed parts follow as `* Part N`
+  /// headings.
+  public static func transcriptParts(in artifact: String) -> [MeetingTranscriptPart] {
+    let lines = artifact.components(separatedBy: "\n")
+    return transcriptSections(in: lines).map { section in
+      let bodyStart = section.drawer?.upperBound ?? (section.range.lowerBound + 1)
+      let body = bodyStart < section.range.upperBound
+        ? lines[bodyStart..<section.range.upperBound].joined(separator: "\n")
+        : ""
+      return MeetingTranscriptPart(
+        number: section.number,
+        text: body.trimmingCharacters(in: .whitespacesAndNewlines),
+        properties: section.properties
+      )
+    }
+  }
+
+  static let transcriptPartKind = "meeting_transcript_part"
+
+  private struct TranscriptSection {
+    let number: Int
+    let range: Range<Int>
+    let drawer: Range<Int>?
+    let properties: [String: String]
+  }
+
+  private static func transcriptSections(in lines: [String]) -> [TranscriptSection] {
+    guard let first = lines.firstIndex(where: { $0.hasPrefix("* ") }) else { return [] }
+    var starts: [(index: Int, drawer: Range<Int>?, properties: [String: String])] = []
+    let firstDrawer = drawerRange(afterHeading: first, in: lines)
+    starts.append((first, firstDrawer, firstDrawer.map { drawerProperties($0, in: lines) } ?? [:]))
+    for index in (first + 1)..<lines.count where lines[index].hasPrefix("* ") {
+      guard let drawer = drawerRange(afterHeading: index, in: lines) else { continue }
+      let properties = drawerProperties(drawer, in: lines)
+      guard properties["kind"] == transcriptPartKind else { continue }
+      starts.append((index, drawer, properties))
+    }
+    return starts.enumerated().map { offset, start in
+      let end = offset + 1 < starts.count ? starts[offset + 1].index : lines.count
+      let number = offset == 0 ? 1 : (start.properties["part"].flatMap { Int($0) } ?? offset + 1)
+      return TranscriptSection(
+        number: number,
+        range: start.index..<end,
+        drawer: start.drawer,
+        properties: start.properties
+      )
+    }
+  }
+
+  private static func drawerRange(afterHeading heading: Int, in lines: [String]) -> Range<Int>? {
+    var index = heading + 1
+    while index < lines.count, isPlanningLine(lines[index]) { index += 1 }
+    guard index < lines.count,
+          lines[index].trimmingCharacters(in: .whitespaces).uppercased() == ":PROPERTIES:"
+    else {
+      return nil
+    }
+    for end in (index + 1)..<lines.count {
+      let trimmed = lines[end].trimmingCharacters(in: .whitespaces)
+      if trimmed.uppercased() == ":END:" { return index..<(end + 1) }
+      if lines[end].range(of: #"^\*+\s"#, options: .regularExpression) != nil { return nil }
+    }
+    return nil
+  }
+
+  private static func drawerProperties(_ drawer: Range<Int>, in lines: [String]) -> [String: String] {
+    var properties: [String: String] = [:]
+    for line in lines[drawer].dropFirst().dropLast() {
+      let trimmed = line.trimmingCharacters(in: .whitespaces)
+      guard let key = propertyKey(line),
+            let close = trimmed.dropFirst().firstIndex(of: ":")
+      else {
+        continue
+      }
+      properties[key] = String(trimmed[trimmed.index(after: close)...]).trimmingCharacters(in: .whitespaces)
+    }
+    return properties
+  }
+
+  private static func transcriptPartSection(
+    paths: MeetingArtifactPaths,
+    part: MeetingRecordingPart,
+    corpusRoot: URL,
+    duration: TimeInterval?,
+    transcript: MeetingTranscriptResult,
+    systemAudioURL: URL?,
+    captureSources: String
+  ) -> String {
+    let systemAudioLine = systemAudioURL.map {
+      ":system_audio_artifact: \(relativePath(from: corpusRoot, to: $0))\n"
+    } ?? ""
+    let durationLine = duration.map { ":duration_seconds: \(String(format: "%.1f", $0))\n" } ?? ""
+    let errorLine = transcript.errorMessage.map { ":transcription_error: \(propertyValue($0))\n" } ?? ""
+    let body = transcript.text.trimmingCharacters(in: .whitespacesAndNewlines)
+    let transcriptBody = body.isEmpty
+      ? "Local transcription did not produce text. \(transcript.errorMessage ?? "Retranscribe the audio artifact.")"
+      : body
+    return """
+    * Part \(part.number): recording resumed
+    :PROPERTIES:
+    :ID: \(UUID().uuidString.lowercased())
+    :kind: \(transcriptPartKind)
+    :meeting_id: \(paths.meetingID)
+    :part: \(part.number)
+    :recorded_at: \(isoTimestamp(part.startedAt))
+    \(durationLine):audio_artifact: \(relativePath(from: corpusRoot, to: part.audioURL))
+    \(systemAudioLine):capture_sources: \(captureSources)
+    :transcription_engine: \(transcript.engine)
+    :transcription_status: \(transcript.status.rawValue)
+    \(errorLine):source: org2-workspace
+    :END:
+
+    \(transcriptBody)
+    """
+  }
+
+  /// Starts a transcript artifact when a resumed part finishes but the first
+  /// recording's transcript is missing, so the part is still kept.
+  private static func missingFirstPartTranscriptArtifact(paths: MeetingArtifactPaths) -> String {
+    let message = "The transcript of the first recording was not found."
+    return """
+    #+TITLE: Transcript: \(paths.title)
+    #+ORG2_KIND: meeting-transcript
+
+    * Transcript: \(paths.title)
+    :PROPERTIES:
+    :ID: \(UUID().uuidString.lowercased())
+    :kind: meeting_transcript
+    :meeting_id: \(paths.meetingID)
+    :recorded_at: \(isoTimestamp(paths.recordedAt))
+    :transcription_engine: none
+    :transcription_status: \(MeetingTranscriptionStatus.unavailable.rawValue)
+    :transcription_error: \(message)
+    :source: org2-workspace
+    :END:
+
+    \(message)
+    """
+  }
+
+  /// One transcript for the meeting note from every recorded part.
+  static func combinedTranscript(_ parts: [MeetingTranscriptPart]) -> MeetingTranscriptResult {
+    let text: String
+    if parts.count == 1 {
+      text = parts[0].text
+    } else {
+      text = parts.map { part in
+        let label = part.number == 1 ? "Part 1" : "Part \(part.number), recording resumed"
+        return "\(label):\n\n\(part.text)"
+      }.joined(separator: "\n\n")
+    }
+    let statuses = parts.map {
+      MeetingTranscriptionStatus(rawValue: $0.properties["transcription_status"]?.lowercased() ?? "") ?? .failed
+    }
+    let status = statuses.first(where: { $0 != .complete }) ?? .complete
+    var engines: [String] = []
+    for engine in parts.compactMap({ $0.properties["transcription_engine"] }) where !engines.contains(engine) {
+      engines.append(engine)
+    }
+    let errors = parts.compactMap { part in
+      part.properties["transcription_error"].map { parts.count == 1 ? $0 : "part \(part.number): \($0)" }
+    }
+    return MeetingTranscriptResult(
+      text: text,
+      status: status,
+      engine: engines.isEmpty ? "unknown" : engines.joined(separator: "; "),
+      errorMessage: errors.isEmpty ? nil : errors.joined(separator: "; ")
+    )
+  }
+
+  static func combinedDuration(_ parts: [MeetingTranscriptPart]) -> TimeInterval? {
+    let durations = parts.compactMap { $0.properties["duration_seconds"].flatMap(Double.init) }
+    return durations.isEmpty ? nil : durations.reduce(0, +)
+  }
+
+  static func combinedCaptureSources(_ parts: [MeetingTranscriptPart]) -> String? {
+    var sources: [String] = []
+    for part in parts {
+      for source in (part.properties["capture_sources"] ?? "").split(separator: ",") {
+        let trimmed = source.trimmingCharacters(in: .whitespaces)
+        if !trimmed.isEmpty, !sources.contains(trimmed) { sources.append(trimmed) }
+      }
+    }
+    return sources.isEmpty ? nil : sources.joined(separator: ", ")
+  }
+
   /// Transcription status of a meeting note created when recording starts,
   /// before any transcript exists.
   public static let liveRecordingStatus = "recording"
@@ -374,7 +753,7 @@ public enum MeetingArtifactWriter {
   /// Property keys the writer owns that may be absent from a later write.
   /// Existing values for them are dropped rather than left stale.
   private static let writerOwnedOptionalProperties: Set<String> = [
-    "duration_seconds", "system_audio_artifact", "transcription_error",
+    "duration_seconds", "system_audio_artifact", "transcription_error", "recording_parts",
   ]
 
   /// Applies a freshly generated meeting note to the note that already exists
@@ -496,12 +875,14 @@ public enum MeetingArtifactWriter {
     duration: TimeInterval?,
     transcript: MeetingTranscriptResult,
     systemAudioURL: URL? = nil,
-    captureSources: String? = nil
+    captureSources: String? = nil,
+    recordingParts: Int? = nil
   ) -> String {
     let audioPath = relativePath(from: corpusRoot, to: paths.audioURL)
     let systemAudioLine = systemAudioURL.map {
       ":system_audio_artifact: \(relativePath(from: corpusRoot, to: $0))\n"
     } ?? ""
+    let recordingPartsLine = recordingParts.flatMap { $0 > 1 ? ":recording_parts: \($0)\n" : nil } ?? ""
     let transcriptPath = relativePath(from: corpusRoot, to: paths.transcriptURL)
     let durationLine = duration.map { ":duration_seconds: \(String(format: "%.1f", $0))\n" } ?? ""
     let errorLine = transcript.errorMessage.map { ":transcription_error: \(propertyValue($0))\n" } ?? ""
@@ -526,7 +907,7 @@ public enum MeetingArtifactWriter {
     :transcript_artifact: \(transcriptPath)
     :transcription_engine: \(transcript.engine)
     :transcription_status: \(transcript.status.rawValue)
-    \(errorLine)\(calendarLines):source: org2-workspace
+    \(recordingPartsLine)\(errorLine)\(calendarLines):source: org2-workspace
     :END:
     \(attendeesSection)
     ** Summary
