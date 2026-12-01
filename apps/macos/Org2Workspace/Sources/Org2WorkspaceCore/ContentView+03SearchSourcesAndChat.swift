@@ -2475,6 +2475,20 @@ struct AIChatView: View {
           Label("New \(destination.title) Chat", systemImage: destination.systemImage)
         }
       }
+      let machineAgents = store.aiChatMachineAgents.filter(\.isOnline)
+      if !machineAgents.isEmpty {
+        Menu("On Another Mac") {
+          ForEach(machineAgents) { agent in
+            Button {
+              if let destinationID = store.addAIChatMachineAgent(agent) {
+                store.createAIChatThread(destinationID: destinationID)
+              }
+            } label: {
+              Label("New \(agent.name) Chat", systemImage: agent.systemImage)
+            }
+          }
+        }
+      }
       if !store.openAIDotConversationDestinations.isEmpty {
         Divider()
         ForEach(store.openAIDotConversationDestinations) { destination in

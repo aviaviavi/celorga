@@ -99,22 +99,20 @@ struct MobileAISidebarView: View {
         Spacer()
         if remote.isPaired {
           Menu {
-            ForEach(aiChatDestinations) { destination in
-              Button {
-                createThread(destination: destination)
-              } label: {
-                Label("New \(destination.name) Chat", systemImage: "plus.bubble")
-              }
+            MobileDestinationMenuItems(
+              destinations: aiChatDestinations,
+              title: { "New \($0.nameWithinMachine) Chat" },
+              systemImage: "plus.bubble"
+            ) { destination in
+              createThread(destination: destination)
             }
             if !remote.projects.isEmpty {
               Divider()
               Menu("New Chat in Project", systemImage: "folder.badge.plus") {
                 ForEach(remote.projects) { project in
                   Menu(project.title) {
-                    ForEach(aiChatDestinations) { destination in
-                      Button(destination.name) {
-                        createThread(destination: destination, project: project)
-                      }
+                    MobileDestinationMenuItems(destinations: aiChatDestinations) { destination in
+                      createThread(destination: destination, project: project)
                     }
                   }
                 }
@@ -228,10 +226,8 @@ struct MobileAISidebarView: View {
                     .foregroundStyle(.secondary)
                 }
                 Menu {
-                  ForEach(aiChatDestinations) { destination in
-                    Button(destination.name) {
-                      createThread(destination: destination, project: project)
-                    }
+                  MobileDestinationMenuItems(destinations: aiChatDestinations) { destination in
+                    createThread(destination: destination, project: project)
                   }
                 } label: {
                   Label("New Chat", systemImage: "plus.bubble")
@@ -657,22 +653,20 @@ struct MobileRemoteRootView: View {
         if remote.isPaired {
           ToolbarItem(placement: .topBarTrailing) {
             Menu {
-              ForEach(aiChatDestinations) { destination in
-                Button {
-                  createThread(destination: destination)
-                } label: {
-                  Label("New \(destination.name) Chat", systemImage: "plus.bubble")
-                }
+              MobileDestinationMenuItems(
+              destinations: aiChatDestinations,
+              title: { "New \($0.nameWithinMachine) Chat" },
+              systemImage: "plus.bubble"
+            ) { destination in
+                createThread(destination: destination)
               }
               if !remote.projects.isEmpty {
                 Divider()
                 Menu("New Chat in Project", systemImage: "folder.badge.plus") {
                   ForEach(remote.projects) { project in
                     Menu(project.title) {
-                      ForEach(aiChatDestinations) { destination in
-                        Button(destination.name) {
-                          createThread(destination: destination, project: project)
-                        }
+                      MobileDestinationMenuItems(destinations: aiChatDestinations) { destination in
+                        createThread(destination: destination, project: project)
                       }
                     }
                   }
@@ -835,10 +829,8 @@ struct MobileRemoteRootView: View {
                   .foregroundStyle(.secondary)
               }
               Menu {
-                ForEach(aiChatDestinations) { destination in
-                  Button(destination.name) {
-                    createThread(destination: destination, project: project)
-                  }
+                MobileDestinationMenuItems(destinations: aiChatDestinations) { destination in
+                  createThread(destination: destination, project: project)
                 }
               } label: {
                 Label("New Chat", systemImage: "plus.bubble")
@@ -1403,14 +1395,19 @@ private struct MobileAIMentionSuggestion: Identifiable {
   let title: String
   let systemImage: String
   let insertion: String
+  /// The machine the agent runs on, shown beside the mention.
+  var machineName: String? = nil
 
   static func all(destinations: [MobileRemoteAIDestination]) -> [MobileAIMentionSuggestion] {
-    destinations.map { destination in
+    // Name the machine only when the phone can reach more than one.
+    let showsMachines = Set(destinations.compactMap(\.machineName)).count > 1
+    return destinations.map { destination in
       MobileAIMentionSuggestion(
         id: destination.id,
         title: "@\(destination.mention)",
         systemImage: mobileAIRuntimeSystemImage(destination.runtime),
-        insertion: "@\(destination.mention) "
+        insertion: "@\(destination.mention) ",
+        machineName: showsMachines ? destination.machineName : nil
       )
     } + [MobileAIMentionSuggestion(
       id: "all",
@@ -1429,6 +1426,7 @@ private struct MobileAIMentionSuggestion: Identifiable {
     return all(destinations: destinations).filter { suggestion in
       suggestion.id.hasPrefix(query)
         || suggestion.title.dropFirst().lowercased().hasPrefix(query)
+        || (!query.isEmpty && suggestion.machineName?.lowercased().hasPrefix(query) == true)
     }
   }
 
@@ -1926,7 +1924,15 @@ struct MobileRemoteThreadView: View {
               Button {
                 draft = suggestion.completingMention(in: draft)
               } label: {
-                Label(suggestion.title, systemImage: suggestion.systemImage)
+                Label {
+                  if let machineName = suggestion.machineName {
+                    Text(suggestion.title) + Text(" · \(machineName)").foregroundStyle(.secondary)
+                  } else {
+                    Text(suggestion.title)
+                  }
+                } icon: {
+                  Image(systemName: suggestion.systemImage)
+                }
                   .font(.caption.weight(.semibold))
                   .padding(.horizontal, 10)
                   .padding(.vertical, 7)
@@ -2320,17 +2326,11 @@ struct MobileRemoteThreadView: View {
 
   @ViewBuilder
   private var destinationMenuItems: some View {
-    ForEach(aiChatDestinations) { destination in
-      Button {
-        Task { await remote.setDestination(destination, threadID: threadID) }
-      } label: {
-        HStack {
-          Text(destination.name)
-          if destination.id == currentDestinationID {
-            Image(systemName: "checkmark")
-          }
-        }
-      }
+    MobileDestinationMenuItems(
+      destinations: aiChatDestinations,
+      selectedID: currentDestinationID
+    ) { destination in
+      Task { await remote.setDestination(destination, threadID: threadID) }
     }
   }
 
@@ -2488,6 +2488,12 @@ struct MobileRemoteThreadView: View {
 
   private var agentTitle: String {
     guard remote.threadDetail?.thread.isSharedRoom != true else { return "an agent" }
+    // With agents on several machines, name the machine too.
+    if Set(aiChatDestinations.compactMap(\.machineName)).count > 1,
+       let destinationID = currentDestinationID,
+       let destination = aiChatDestinations.first(where: { $0.id == destinationID }) {
+      return destination.nameWithMachine
+    }
     if let destinationName = remote.threadDetail?.thread.destinationName {
       return destinationName
     }
@@ -5238,5 +5244,40 @@ private struct MobileRenderedDocumentView: UIViewRepresentable {
     guard context.coordinator.html != html else { return }
     context.coordinator.html = html
     view.loadHTMLString(html, baseURL: nil)
+  }
+}
+
+/// Menu buttons for choosing an agent, in one section per machine so two
+/// machines' "Codex" are told apart. Hosts that predate machine grouping
+/// produce a single unlabeled section.
+struct MobileDestinationMenuItems: View {
+  let destinations: [MobileRemoteAIDestination]
+  var selectedID: String? = nil
+  var title: (MobileRemoteAIDestination) -> String = { $0.nameWithinMachine }
+  var systemImage: String? = nil
+  let action: (MobileRemoteAIDestination) -> Void
+
+  var body: some View {
+    ForEach(MobileRemoteDestinationGroup.grouping(destinations)) { group in
+      Section {
+        ForEach(group.destinations) { destination in
+          Button {
+            action(destination)
+          } label: {
+            if destination.id == selectedID {
+              Label(title(destination), systemImage: "checkmark")
+            } else if let systemImage {
+              Label(title(destination), systemImage: systemImage)
+            } else {
+              Text(title(destination))
+            }
+          }
+        }
+      } header: {
+        if let groupTitle = group.title {
+          Text(groupTitle)
+        }
+      }
+    }
   }
 }

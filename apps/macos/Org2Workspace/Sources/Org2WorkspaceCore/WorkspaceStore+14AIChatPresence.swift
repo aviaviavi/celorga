@@ -2411,7 +2411,7 @@ extension WorkspaceStore {
     }
   }
 
-  private func currentAIChatLiveRecord() -> AIChatLiveHostRecord {
+  func currentAIChatLiveRecord() -> AIChatLiveHostRecord {
     let turns = aiChatThreads.compactMap { thread -> AIChatLiveTurnRecord? in
       guard isAIChatThreadRunningOnCurrentHost(thread.id) else { return nil }
       let snapshot = aiChatLivePresentationSnapshot(for: thread.id)
@@ -2470,12 +2470,14 @@ extension WorkspaceStore {
       enabledDestinationIDs: enabledAIChatDestinations.map(\.id).sorted(),
       turns: turns,
       authenticationNeededDestinationIDs: authenticationNeeded.isEmpty ? nil : authenticationNeeded,
-      isDraining: isAIChatDraining ? true : nil
+      isDraining: isAIChatDraining ? true : nil,
+      machine: currentAIChatHostMachine()
     )
   }
 
   func publishAIChatLivePresenceIfNeeded(force: Bool = false) {
     guard corpusRoot != nil, hasAuthoritativeAIChatTranscriptState else { return }
+    refreshAIChatLocalMachineIfNeeded()
     let transcriptURL = aiChatTranscriptURL.standardizedFileURL
     if let previousURL = lastPublishedAIChatLiveTranscriptURL, previousURL != transcriptURL {
       publishAIChatOfflinePresence()

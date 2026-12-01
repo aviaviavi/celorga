@@ -101,6 +101,53 @@ struct MobileRemoteAIDestination: Codable, Hashable, Identifiable {
   let name: String
   let mention: String
   let runtime: String
+  /// The machine the agent runs on ("Studio", "Laptop"). Nil for providers
+  /// and from hosts that predate machine grouping.
+  var machineName: String? = nil
+  /// An agent on another machine that the host adds as a destination the
+  /// first time this phone uses it.
+  var isAvailableToAdd: Bool? = nil
+
+  /// The name inside its machine's group: "Codex" under "Studio" rather
+  /// than "Codex · Studio".
+  var nameWithinMachine: String {
+    guard let machineName, name.hasSuffix(" · \(machineName)") else { return name }
+    return String(name.dropLast(machineName.count + 3))
+  }
+
+  /// The name with its machine, so two machines' "Codex" stay distinct.
+  var nameWithMachine: String {
+    guard let machineName, !name.localizedCaseInsensitiveContains(machineName) else { return name }
+    return "\(name) · \(machineName)"
+  }
+}
+
+/// Destinations grouped by the machine their agent runs on. Machines keep the
+/// host's order; providers that run nowhere in particular come last.
+struct MobileRemoteDestinationGroup: Identifiable {
+  let title: String?
+  let destinations: [MobileRemoteAIDestination]
+  var id: String { title ?? "" }
+
+  static func grouping(_ destinations: [MobileRemoteAIDestination]) -> [MobileRemoteDestinationGroup] {
+    guard destinations.contains(where: { $0.machineName != nil }) else {
+      return destinations.isEmpty ? [] : [MobileRemoteDestinationGroup(title: nil, destinations: destinations)]
+    }
+    var order: [String] = []
+    var byMachine: [String: [MobileRemoteAIDestination]] = [:]
+    for destination in destinations {
+      let key = destination.machineName ?? ""
+      if byMachine[key] == nil { order.append(key) }
+      byMachine[key, default: []].append(destination)
+    }
+    let keys = order.filter { !$0.isEmpty } + order.filter(\.isEmpty)
+    return keys.map { key in
+      MobileRemoteDestinationGroup(
+        title: key.isEmpty ? "Other" : key,
+        destinations: byMachine[key] ?? []
+      )
+    }
+  }
 }
 
 struct MobileRemotePairRequest: Codable {

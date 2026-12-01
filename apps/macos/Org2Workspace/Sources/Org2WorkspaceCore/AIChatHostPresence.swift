@@ -165,6 +165,10 @@ public struct AIChatLiveHostRecord: Codable, Sendable, Equatable {
   /// The host is finishing its running turns before a restart or update and
   /// accepts no new turns. Absent in records from older builds.
   public var isDraining: Bool?
+  /// How other hosts can reach this machine's agents over SSH. Absent when
+  /// the machine does not accept SSH, the user turned it off, or the record
+  /// comes from an older build.
+  public var machine: AIChatHostMachine?
 
   public init(
     writerID: String,
@@ -174,7 +178,8 @@ public struct AIChatLiveHostRecord: Codable, Sendable, Equatable {
     enabledDestinationIDs: [String] = [],
     turns: [AIChatLiveTurnRecord] = [],
     authenticationNeededDestinationIDs: [String]? = nil,
-    isDraining: Bool? = nil
+    isDraining: Bool? = nil,
+    machine: AIChatHostMachine? = nil
   ) {
     schema = Self.schemaValue
     self.writerID = writerID
@@ -187,6 +192,7 @@ public struct AIChatLiveHostRecord: Codable, Sendable, Equatable {
     self.turns = turns
     self.authenticationNeededDestinationIDs = authenticationNeededDestinationIDs
     self.isDraining = isDraining
+    self.machine = machine
   }
 
   /// Fresh and accepting new turns.

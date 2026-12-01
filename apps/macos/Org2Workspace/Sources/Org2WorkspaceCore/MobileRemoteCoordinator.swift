@@ -422,14 +422,7 @@ public final class MobileRemoteCoordinator: ObservableObject {
           store.isAIChatThreadRunningOnCurrentHost($0.id)
             || store.aiChatObservedRemoteLiveTurn(for: $0.id) != nil
         }.count,
-        aiChatDestinations: store.enabledAIChatDestinations.map {
-          MobileRemoteAIDestination(
-            id: $0.id,
-            name: $0.name,
-            mention: $0.mention,
-            runtime: $0.runtime.rawValue
-          )
-        },
+        aiChatDestinations: store.mobileRemoteAIDestinations(),
         pushNotificationsSupported: true,
         pushNotificationsConfigured: pushProviderConfigured
       ))
@@ -602,6 +595,9 @@ public final class MobileRemoteCoordinator: ObservableObject {
       }
       let resolvedDestinationID: String
       if let requestedDestinationID = payload.destinationID {
+        // An agent on another machine becomes a destination the first time
+        // a phone starts a chat with it.
+        store.addAIChatMachineAgent(id: requestedDestinationID)
         guard store.enabledAIChatDestinations.contains(where: { $0.id == requestedDestinationID }) else {
           return .error("That AI destination is unavailable on this host.", statusCode: 400)
         }
@@ -891,6 +887,7 @@ public final class MobileRemoteCoordinator: ObservableObject {
           guard let destinationID = payload.value else {
             return .error("Choose an AI destination.", statusCode: 400)
           }
+          store.addAIChatMachineAgent(id: destinationID)
           try store.setAIChatRemoteDestination(destinationID, threadID: threadID)
         default:
           return .error("Choose a model, reasoning level, or destination to update.", statusCode: 400)

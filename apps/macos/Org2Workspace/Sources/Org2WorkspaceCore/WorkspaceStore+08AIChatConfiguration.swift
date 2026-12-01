@@ -858,6 +858,7 @@ extension WorkspaceStore {
     else {
       return nil
     }
+    addAIChatMachineAgentsMentioned(in: text)
     let destinationThreadID = unloadedAIChatThreadIDs.contains(threadID)
       ? threadID
       : aiChatDestinationThreadID(
@@ -2738,6 +2739,8 @@ extension WorkspaceStore {
   ) -> AIChatEnqueueResult {
     let context = context ?? captureAIChatCorpusContext()
     guard isCurrentAIChatCorpusContext(context) else { return .rejected }
+    addAIChatMachineAgentsUsed(byThreadID: threadID)
+    addAIChatMachineAgentsMentioned(in: text)
     if let existingOrigin = aiChatSendOriginsByThreadID[threadID],
        !aiChatSendOrigin(existingOrigin, belongsTo: context) {
       // Reject before cold hydration can turn a foreign-origin collision into

@@ -99,6 +99,42 @@ struct AIChatSettingsView: View {
       }
 
       Section {
+        let agents = store.aiChatMachineAgents
+        if agents.isEmpty {
+          Text("Agents on other Macs that share this corpus appear here once they are reachable over SSH.")
+            .font(.callout)
+            .foregroundStyle(.secondary)
+        }
+        ForEach(agents) { agent in
+          HStack(spacing: 10) {
+            Image(systemName: agent.systemImage)
+              .frame(width: 22)
+              .foregroundStyle(Color.accentColor)
+            VStack(alignment: .leading, spacing: 2) {
+              Text(agent.name)
+                .font(.body.weight(.medium))
+              Text("@\(agent.mention) · \(agent.sshTarget)\(agent.isOnline ? "" : " · offline")")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button("Add") {
+              store.addAIChatMachineAgent(agent)
+            }
+          }
+        }
+        Toggle("Let other Macs use this Mac's agents over SSH", isOn: Binding(
+          get: { store.aiChatAdvertisesMachineOverSSH },
+          set: { store.aiChatAdvertisesMachineOverSSH = $0 }
+        ))
+        Text(localMachineHelp)
+          .font(.caption)
+          .foregroundStyle(.secondary)
+      } header: {
+        Label("Agents on Other Macs", systemImage: "desktopcomputer.and.arrow.down")
+      }
+
+      Section {
         Picker("Run new agent work with", selection: Binding(
           get: { store.defaultRunDestinationID ?? "" },
           set: { store.defaultRunDestinationID = $0.isEmpty ? nil : $0 }
@@ -276,6 +312,15 @@ struct AIChatSettingsView: View {
     } message: { destination in
       Text("@\(destination.mention) will no longer be available for new chats. A destination used by an existing chat cannot be deleted.")
     }
+  }
+
+  private var localMachineHelp: String {
+    let base = "Each agent you add runs on that Mac over SSH, in its own copy of this corpus, so any Mac or phone can continue the same conversation. That Mac must be awake and accept SSH from this one."
+    guard store.aiChatAdvertisesMachineOverSSH else { return base }
+    if let target = store.aiChatLocalMachine?.sshTarget {
+      return base + " Other Macs reach this one as \(target)."
+    }
+    return base + " This Mac does not accept SSH, so other Macs cannot offer its agents. Turn on Remote Login in System Settings → General → Sharing."
   }
 
   private var corpusAccessHelp: String {

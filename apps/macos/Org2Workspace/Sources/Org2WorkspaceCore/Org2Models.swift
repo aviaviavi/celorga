@@ -4497,6 +4497,16 @@ public struct AIChatDestinationRouting: Equatable, Sendable {
       .map(\.range)
   }
 
+  /// Lowercased mention tokens (without `@`) in `text`, in order.
+  public static func mentionTokens(in text: String) -> [String] {
+    guard text.contains("@") else { return [] }
+    let source = text as NSString
+    return mentionPattern.matches(in: text, range: NSRange(location: 0, length: source.length))
+      .compactMap { match in
+        match.numberOfRanges > 1 ? source.substring(with: match.range(at: 1)).lowercased() : nil
+      }
+  }
+
   private static let mentionPattern = try! NSRegularExpression(
     pattern: #"(?i)(?<![A-Za-z0-9_])@([A-Za-z0-9][A-Za-z0-9_-]*)(?![A-Za-z0-9_-])"#
   )

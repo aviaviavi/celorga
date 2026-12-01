@@ -176,12 +176,27 @@ public struct MobileRemoteAIDestination: Codable, Hashable, Identifiable, Sendab
   public let name: String
   public let mention: String
   public let runtime: String
+  /// The machine the agent runs on ("Studio", "Laptop"), for grouping the
+  /// phone's pickers. Nil for providers and from older hosts.
+  public let machineName: String?
+  /// An agent on another machine that the host adds as a destination the
+  /// first time the phone uses it. Nil for configured destinations.
+  public let isAvailableToAdd: Bool?
 
-  public init(id: String, name: String, mention: String, runtime: String) {
+  public init(
+    id: String,
+    name: String,
+    mention: String,
+    runtime: String,
+    machineName: String? = nil,
+    isAvailableToAdd: Bool? = nil
+  ) {
     self.id = id
     self.name = name
     self.mention = mention
     self.runtime = runtime
+    self.machineName = machineName
+    self.isAvailableToAdd = isAvailableToAdd
   }
 }
 

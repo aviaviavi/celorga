@@ -2384,6 +2384,20 @@ public final class WorkspaceStore {
     }
   }
   nonisolated static let aiChatPreferredExecutionHostKey = "Org2Workspace.aiChat.preferredExecutionHostRef.v1"
+  /// This machine's name and SSH address, detected now and then off the main
+  /// actor (see ``refreshAIChatLocalMachineIfNeeded(now:)``).
+  public internal(set) var aiChatLocalMachine: AIChatLocalMachine?
+  @ObservationIgnored var aiChatLocalMachineCheckedAt: Date?
+  @ObservationIgnored var isDetectingAIChatLocalMachine = false
+  /// Whether this host's presence tells other hosts how to reach its agents
+  /// over SSH, so they can offer them as "Codex · <this Mac>".
+  public var aiChatAdvertisesMachineOverSSH = true {
+    didSet {
+      guard oldValue != aiChatAdvertisesMachineOverSSH else { return }
+      defaults.set(aiChatAdvertisesMachineOverSSH, forKey: Self.aiChatAdvertisesMachineKey)
+      publishAIChatLivePresenceIfNeeded(force: true)
+    }
+  }
   /// The AI destination that runs new agent work (Start Work, automations
   /// without a destination) and continues runs that do not record their own
   /// agent. Nil uses the first enabled destination. No runtime is a built-in
@@ -4394,6 +4408,7 @@ public final class WorkspaceStore {
       )
     }
     aiChatPreferredExecutionHostRef = defaults.string(forKey: Self.aiChatPreferredExecutionHostKey)
+    aiChatAdvertisesMachineOverSSH = defaults.object(forKey: Self.aiChatAdvertisesMachineKey) as? Bool ?? true
     defaultRunDestinationID = defaults.string(forKey: Self.defaultRunDestinationKey)
     openOrgServer = openOrgServerConnection ?? OpenOrgServerConnection(
       defaults: defaults,

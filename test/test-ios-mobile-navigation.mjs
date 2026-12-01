@@ -158,7 +158,13 @@ assert.equal(
 );
 assert.match(
   remoteViews,
-  /Label\("New \\\(destination\.name\) Chat", systemImage: "plus\.bubble"\)/,
+  /title: \{ "New \\\(\$0\.nameWithinMachine\) Chat" \},\s*systemImage: "plus\.bubble"/,
+  "New-chat menus name each agent within its machine's section",
+);
+assert.match(
+  remoteViews,
+  /ForEach\(MobileRemoteDestinationGroup\.grouping\(destinations\)\)/,
+  "Agent pickers group destinations by the machine they run on",
 );
 assert.match(remoteViews, /Section\("Projects"\)/);
 assert.match(remoteViews, /Menu\("New Chat in Project", systemImage: "folder\.badge\.plus"\)/);
