@@ -133,6 +133,8 @@ Clicking a web link (=http= or =https=) in a note, a rendered document, a canvas
 
 PDFs, images (PNG, JPEG, GIF, TIFF, BMP, HEIC, and WebP), and videos (MOV, MP4, and M4V) linked from a note or an AI chat reply open in the detail pane's native file view instead of an external app. Images fit the pane, with an *Actual Size* toggle; animated GIFs play. Videos use the standard macOS player controls. The view reloads when the file changes on disk, and *Open in Default App* remains available from the source menu.
 
+Clicking a link to an archive or disk image (for example =.zip=, =.tar.gz=, =.7z=, =.rar=, or =.dmg=) in a note or an AI chat reply selects the file in Finder rather than extracting or mounting it.
+
 Large source blocks, including run machine-state JSON, start collapsed in the HTML reader and preview. Open the source disclosure to read or copy the complete block. Ordinary HTML exports remain expanded.
 
 Trusted Celorga plugins can add renderers for source-block languages. The shared

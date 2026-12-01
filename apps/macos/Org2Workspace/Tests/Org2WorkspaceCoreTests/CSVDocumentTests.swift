@@ -355,6 +355,38 @@ final class CSVDocumentTests: XCTestCase {
     XCTAssertFalse(model.pendingTableCellValues.isEmpty)
   }
 
+  func testRenderedDocumentRevealsLinkedArchivesInFinder() {
+    for path in ["/tmp/archive.zip", "/tmp/backup.tar.GZ", "/tmp/bundle.7z", "/tmp/Installer.dmg"] {
+      XCTAssertTrue(OrgHTMLDocumentLinkRouting.revealsInFinder(URL(fileURLWithPath: path)), path)
+    }
+    for path in ["/tmp/report.docx", "/tmp/slides.key", "/tmp/clip.webm"] {
+      XCTAssertFalse(OrgHTMLDocumentLinkRouting.revealsInFinder(URL(fileURLWithPath: path)), path)
+    }
+  }
+
+  @MainActor
+  func testChatLinkToArchiveRevealsItInFinderInsteadOfOpeningIt() throws {
+    let root = FileManager.default.temporaryDirectory
+      .appendingPathComponent("archive-link-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let archive = root.appendingPathComponent("export.zip")
+    try Data("PK".utf8).write(to: archive)
+
+    let store = WorkspaceStore(cli: Org2CLI(repoRoot: root))
+    var revealed: [URL] = []
+    store.finderRevealerForTesting = { revealed.append($0) }
+
+    store.openChatFileReference(AIChatFileReference(path: archive.path, line: nil), highlightsLine: true)
+    store.openChatFileReferenceInNewTab(AIChatFileReference(path: archive.path, line: nil))
+
+    XCTAssertEqual(revealed.map(\.standardizedFileURL.path), [archive.path, archive.path].map {
+      URL(fileURLWithPath: $0).standardizedFileURL.path
+    })
+    XCTAssertNil(store.selectedLocation)
+    XCTAssertEqual(store.statusText, "Revealed export.zip in Finder")
+  }
+
   func testRenderedDocumentRoutesStructuredPDFAndMediaLinksIntoWorkspace() {
     XCTAssertTrue(OrgHTMLDocumentLinkRouting.opensInWorkspace(URL(fileURLWithPath: "/tmp/sample.CSV")))
     XCTAssertTrue(OrgHTMLDocumentLinkRouting.opensInWorkspace(URL(fileURLWithPath: "/tmp/note.org2")))

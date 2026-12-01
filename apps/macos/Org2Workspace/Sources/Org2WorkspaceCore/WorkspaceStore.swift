@@ -4025,6 +4025,7 @@ public final class WorkspaceStore {
   /// Replaces the Keychain lookup for the public bucket's access key in tests.
   var publicBucketCredentialsForTesting: PublicBucketCredentials?
   var documentPDFExportFileOpenerForTesting: ((URL) -> Bool)?
+  var finderRevealerForTesting: ((URL) -> Void)?
   var slideExportFileOpenerForTesting: ((URL) -> Bool)?
   var slidePreviewRendererForTesting: (@Sendable (String, String, Int) async throws -> Data)?
   var linkedPDFDataLoaderForTesting: (@Sendable (URL) async throws -> Data)?

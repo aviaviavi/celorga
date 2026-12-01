@@ -2134,7 +2134,12 @@ struct OrgHTMLDocumentView: NSViewRepresentable {
             line: fileTarget.line
           ))
         } else if FileManager.default.fileExists(atPath: fileTarget.url.path) {
-          NSWorkspace.shared.open(fileTarget.url)
+          if OrgHTMLDocumentLinkRouting.revealsInFinder(fileTarget.url) {
+            NSWorkspace.shared.activateFileViewerSelecting([fileTarget.url])
+            self.reportStatus("Revealed \(fileTarget.url.lastPathComponent) in Finder")
+          } else {
+            NSWorkspace.shared.open(fileTarget.url)
+          }
         } else {
           self.reportStatus("Linked file not found: \(fileTarget.url.lastPathComponent)")
         }
@@ -2181,6 +2186,12 @@ enum OrgHTMLDocumentLinkRouting {
     workspaceExtensions.contains(url.pathExtension.lowercased())
       || codeFileExtensions.contains(url.pathExtension.lowercased())
       || WorkspaceStore.isMediaFile(url.path)
+  }
+
+  /// A linked archive or disk image is selected in Finder rather than
+  /// opened, which would extract or mount it.
+  static func revealsInFinder(_ url: URL) -> Bool {
+    WorkspaceStore.isArchiveFile(url.path)
   }
 }
 

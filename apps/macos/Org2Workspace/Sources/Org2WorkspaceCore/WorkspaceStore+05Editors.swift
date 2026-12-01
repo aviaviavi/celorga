@@ -1233,6 +1233,27 @@ extension WorkspaceStore {
     isImageFile(path) || isVideoFile(path)
   }
 
+  /// Archives and disk images. Opening one with the default app extracts or
+  /// mounts it, so a link to one reveals the file in Finder instead.
+  nonisolated static let archiveFileExtensions: Set<String> = [
+    "zip", "tar", "gz", "tgz", "bz2", "tbz", "tbz2", "xz", "txz", "zst", "lz", "lzma",
+    "7z", "rar", "cpio", "xar", "dmg", "iso",
+  ]
+
+  nonisolated static func isArchiveFile(_ path: String) -> Bool {
+    archiveFileExtensions.contains(URL(fileURLWithPath: path).pathExtension.lowercased())
+  }
+
+  /// Selects `url` in a Finder window; tests replace the Finder call.
+  func revealLinkedFileInFinder(_ url: URL) {
+    if let finderRevealerForTesting {
+      finderRevealerForTesting(url)
+    } else {
+      NSWorkspace.shared.activateFileViewerSelecting([url])
+    }
+    statusText = "Revealed \(url.lastPathComponent) in Finder"
+  }
+
   /// Files rendered by a native viewer rather than as Org/text source.
   nonisolated static func isNativePreviewFile(_ path: String) -> Bool {
     isPDFFile(path) || isMediaFile(path)

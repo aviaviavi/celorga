@@ -2557,6 +2557,12 @@ extension WorkspaceStore {
   /// ⌘-click on a workspace link: open the target in a new tab and keep the
   /// current tab where it is.
   public func openChatFileReferenceInNewTab(_ reference: AIChatFileReference) {
+    if let file = localPathForOpenClawReference(reference.path),
+       Self.isArchiveFile(file),
+       FileManager.default.fileExists(atPath: file) {
+      revealLinkedFileInFinder(URL(fileURLWithPath: file))
+      return
+    }
     usageLog.record(.linkOpenInNewTab)
     newWorkspaceTab()
     pendingNavigationSource = "link_new_tab"
@@ -2570,6 +2576,12 @@ extension WorkspaceStore {
       let message = "Could not resolve file link: \(reference.path)"
       aiChatStatusText = message
       statusText = message
+      return
+    }
+
+    if Self.isArchiveFile(file), FileManager.default.fileExists(atPath: file) {
+      pendingNavigationSource = nil
+      revealLinkedFileInFinder(URL(fileURLWithPath: file))
       return
     }
 
