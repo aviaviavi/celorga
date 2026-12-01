@@ -2110,8 +2110,14 @@ extension WorkspaceStore {
     aiChatDestinations.filter(\.isEnabled)
   }
 
+  /// The destination as this host runs it. An SSH destination that points
+  /// at this machine runs the local harness (see
+  /// ``AIChatMachineAgent/runningLocally(_:machineKeys:)``); edit the stored
+  /// configuration through `aiChatDestinations`.
   public func aiChatDestination(id: String) -> AIChatDestinationConfiguration? {
-    aiChatDestinations.first(where: { $0.id == id })
+    guard let destination = aiChatDestinations.first(where: { $0.id == id }) else { return nil }
+    guard AIChatMachineAgent.localAdapter(forSSH: destination.adapter) != nil else { return destination }
+    return AIChatMachineAgent.runningLocally(destination, machineKeys: aiChatLocalMachineKeys)
   }
 
   /// The destination used when nothing more specific was chosen: the first

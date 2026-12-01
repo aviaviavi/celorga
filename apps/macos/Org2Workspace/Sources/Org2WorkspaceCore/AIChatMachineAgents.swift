@@ -39,6 +39,15 @@ public struct AIChatLocalMachine: Sendable, Equatable {
     sshTarget.flatMap(AIChatMachineAgent.machineKey(sshTarget:))
       ?? AIChatMachineAgent.machineKey(name: name)
   }
+
+  /// Every key an SSH destination pointing at this machine could carry: its
+  /// SSH host and its machine name.
+  public var keys: Set<String> {
+    Set([
+      sshTarget.flatMap(AIChatMachineAgent.machineKey(sshTarget:)),
+      AIChatMachineAgent.machineKey(name: name),
+    ].compactMap { $0 })
+  }
 }
 
 /// An agent harness on another machine that this host can drive over SSH:
@@ -112,6 +121,47 @@ public struct AIChatMachineAgent: Identifiable, Equatable, Sendable {
     }
   }
 
+  /// The local adapter that runs the same harness as an SSH adapter.
+  public static func localAdapter(forSSH adapter: AIChatDestinationAdapter) -> AIChatDestinationAdapter? {
+    switch adapter {
+    case .codexManagedRemote: .codexLocal
+    case .openCodeRemote: .openCodeLocal
+    case .piRemote: .piLocal
+    case .antigravityRemote: .antigravityLocal
+    default: nil
+    }
+  }
+
+  /// Whether an SSH harness destination points at the machine with these keys.
+  public static func targetsMachine(
+    _ destination: AIChatDestinationConfiguration,
+    keys: Set<String>
+  ) -> Bool {
+    guard isSSHHarness(destination.adapter),
+          let key = machineKey(sshTarget: destination.endpoint)
+    else { return false }
+    return keys.contains(key)
+  }
+
+  /// The destination as this machine runs it. An SSH harness destination
+  /// that points at this machine, such as "Codex · Studio" used on Studio,
+  /// runs the local harness instead of connecting to itself over SSH. Its ID,
+  /// name, and mention stay the same, so the conversation and its session
+  /// continue; both paths keep sessions in the same user account.
+  public static func runningLocally(
+    _ destination: AIChatDestinationConfiguration,
+    machineKeys: Set<String>
+  ) -> AIChatDestinationConfiguration {
+    guard targetsMachine(destination, keys: machineKeys),
+          let local = localAdapter(forSSH: destination.adapter)
+    else { return destination }
+    var result = destination
+    result.adapter = local
+    result.endpoint = ""
+    result.workspaceRoot = ""
+    return result
+  }
+
   static func isLocalHarness(_ adapter: AIChatDestinationAdapter) -> Bool {
     switch adapter {
     case .codexLocal, .claudeLocal, .piLocal, .openCodeLocal, .antigravityLocal: true
@@ -168,7 +218,7 @@ public struct AIChatMachineAgent: Identifiable, Equatable, Sendable {
   /// server appears once. Records older than `maximumAge` are ignored.
   public static func available(
     records: [AIChatLiveHostRecord],
-    localMachineKey: String?,
+    localMachineKeys: Set<String>,
     destinations: [AIChatDestinationConfiguration],
     now: Date = Date(),
     freshness: TimeInterval,
@@ -179,7 +229,7 @@ public struct AIChatMachineAgent: Identifiable, Equatable, Sendable {
     for record in records {
       guard let machine = record.machine,
             let key = machineKey(sshTarget: machine.sshTarget),
-            key != localMachineKey,
+            !localMachineKeys.contains(key),
             now.timeIntervalSince(record.updatedAt) <= maximumAge
       else { continue }
       if record.isRoutable(now: now, within: freshness) { onlineMachines.insert(key) }
@@ -245,6 +295,9 @@ public struct AIChatMachineAgent: Identifiable, Equatable, Sendable {
     records: [AIChatLiveHostRecord]
   ) -> String? {
     if isLocalHarness(destination.adapter) { return localMachineName }
+    if targetsMachine(destination, keys: Set([machineKey(name: localMachineName)].compactMap { $0 })) {
+      return localMachineName
+    }
     if isSSHHarness(destination.adapter),
        let key = machineKey(sshTarget: destination.endpoint),
        let machine = records
@@ -358,7 +411,7 @@ extension WorkspaceStore {
   /// Detects this machine's SSH address now and then; publishing presence
   /// calls it, and a change republishes.
   func refreshAIChatLocalMachineIfNeeded(now: Date = Date()) {
-    guard NSClassFromString("XCTestCase") == nil,
+    guard !Self.isRunningUnitTests,
           !isDetectingAIChatLocalMachine,
           aiChatLocalMachineCheckedAt.map({ now.timeIntervalSince($0) >= Self.aiChatLocalMachineRefreshInterval }) ?? true
     else { return }
@@ -371,8 +424,39 @@ extension WorkspaceStore {
       guard let self else { return }
       self.isDetectingAIChatLocalMachine = false
       guard detected != self.aiChatLocalMachine else { return }
+      let previousKeys = self.aiChatLocalMachineKeys
       self.aiChatLocalMachine = detected
+      self.resetAIChatClientsWhoseMachineChanged(previousKeys: previousKeys)
       self.publishAIChatLivePresenceIfNeeded(force: true)
+    }
+  }
+
+  /// Keys that name this machine in SSH destinations. Until detection
+  /// finishes, the host name stands in, so a turn recovered at launch does
+  /// not connect to this machine over SSH. Tests describe the machine
+  /// explicitly instead of inheriting the test host's name.
+  var aiChatLocalMachineKeys: Set<String> {
+    var keys = aiChatLocalMachine?.keys ?? []
+    if !Self.isRunningUnitTests,
+       let key = AIChatMachineAgent.machineKey(name: Self.fallbackLocalMachineName) {
+      keys.insert(key)
+    }
+    return keys
+  }
+
+  nonisolated static let isRunningUnitTests = NSClassFromString("XCTestCase") != nil
+
+  /// Clients built before this machine was identified may connect to it
+  /// over SSH; rebuild the ones whose routing changed.
+  func resetAIChatClientsWhoseMachineChanged(previousKeys: Set<String>) {
+    let keys = aiChatLocalMachineKeys
+    guard keys != previousKeys else { return }
+    for destination in aiChatDestinations
+    where AIChatMachineAgent.targetsMachine(destination, keys: keys)
+      != AIChatMachineAgent.targetsMachine(destination, keys: previousKeys) {
+      invalidateCodexClient(forDestinationID: destination.id)
+      invalidateCLIChatClient(forDestinationID: destination.id)
+      removeCachedAIChatConfiguration(destinationID: destination.id)
     }
   }
 
@@ -381,7 +465,7 @@ extension WorkspaceStore {
   public var aiChatMachineAgents: [AIChatMachineAgent] {
     AIChatMachineAgent.available(
       records: aiChatRemoteLiveHosts,
-      localMachineKey: aiChatLocalMachine?.key,
+      localMachineKeys: aiChatLocalMachineKeys,
       destinations: aiChatDestinations,
       freshness: aiChatLiveFreshnessInterval
     )
@@ -397,10 +481,11 @@ extension WorkspaceStore {
     )
   }
 
-  nonisolated static var fallbackLocalMachineName: String {
+  /// This machine's host name without its domain, read once.
+  nonisolated static let fallbackLocalMachineName: String = {
     let hostName = ProcessInfo.processInfo.hostName
     return String(hostName.split(separator: ".").first ?? Substring(hostName))
-  }
+  }()
 
   /// Adds the agent as a destination (shared through the corpus when that is
   /// on) and returns its ID. An equivalent destination that already exists

@@ -2897,9 +2897,11 @@ extension WorkspaceStore {
   func invalidateCLIChatClient(forDestinationID destinationID: String) {
     let pi = piAgentClientsByDestinationID.removeValue(forKey: destinationID)
     let openCode = openCodeClientsByDestinationID.removeValue(forKey: destinationID)
+    let antigravity = antigravityClientsByDestinationID.removeValue(forKey: destinationID)
     Task {
       await pi?.shutdown()
       await openCode?.shutdown()
+      await antigravity?.shutdown()
     }
   }
 

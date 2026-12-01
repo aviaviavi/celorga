@@ -109,7 +109,7 @@ final class AIChatMachineAgentsTests: XCTestCase {
 
     let agents = AIChatMachineAgent.available(
       records: records,
-      localMachineKey: "here",
+      localMachineKeys: ["here"],
       destinations: existing,
       now: now,
       freshness: 150
@@ -256,5 +256,69 @@ final class AIChatMachineAgentsTests: XCTestCase {
     // Choosing it from the phone adds it on the host.
     XCTAssertEqual(store.addAIChatMachineAgent(id: "machine.studio.codex"), "machine.studio.codex")
     XCTAssertNil(store.mobileRemoteAIDestinations().first { $0.id == "machine.studio.codex" }?.isAvailableToAdd)
+  }
+
+  func testAnSSHDestinationForThisMachineRunsTheLocalHarness() {
+    let studioCodex = AIChatDestinationConfiguration(
+      id: "machine.studio.codex",
+      name: "Codex · Studio",
+      mention: "codex-studio",
+      adapter: .codexManagedRemote,
+      endpoint: "builder@studio.example.ts.net",
+      workspaceRoot: "~/notes"
+    )
+    let onStudio = AIChatMachineAgent.runningLocally(studioCodex, machineKeys: ["studio"])
+    XCTAssertEqual(onStudio.adapter, .codexLocal)
+    XCTAssertEqual(onStudio.id, studioCodex.id)
+    XCTAssertEqual(onStudio.mention, "codex-studio")
+    XCTAssertEqual(onStudio.endpoint, "")
+    XCTAssertEqual(
+      AIChatMachineAgent.runningLocally(studioCodex, machineKeys: ["laptop"]),
+      studioCodex,
+      "another machine still reaches Studio over SSH"
+    )
+    for (remote, local) in [
+      (AIChatDestinationAdapter.openCodeRemote, AIChatDestinationAdapter.openCodeLocal),
+      (.piRemote, .piLocal),
+      (.antigravityRemote, .antigravityLocal),
+    ] {
+      var destination = studioCodex
+      destination.adapter = remote
+      XCTAssertEqual(AIChatMachineAgent.runningLocally(destination, machineKeys: ["studio"]).adapter, local)
+    }
+  }
+
+  func testTheStoreRunsItsOwnMachinesDestinationsLocally() throws {
+    let (store, _, cleanup) = try makeStore("local")
+    defer { cleanup() }
+    store.aiChatLocalMachine = AIChatLocalMachine(name: "Studio", sshTarget: "builder@studio.example.ts.net")
+    store.updateAIChatDestination(AIChatDestinationConfiguration(
+      id: "machine.studio.opencode",
+      name: "OpenCode · Studio",
+      mention: "opencode-studio",
+      adapter: .openCodeRemote,
+      endpoint: "builder@studio.example.ts.net",
+      workspaceRoot: "~/notes"
+    ))
+    store.updateAIChatDestination(AIChatDestinationConfiguration(
+      id: "machine.laptop.codex",
+      name: "Codex · Laptop",
+      mention: "codex-laptop",
+      adapter: .codexManagedRemote,
+      endpoint: "builder@laptop.example.ts.net",
+      workspaceRoot: "~/notes"
+    ))
+
+    XCTAssertEqual(store.aiChatDestination(id: "machine.studio.opencode")?.adapter, .openCodeLocal)
+    XCTAssertEqual(store.aiChatDestination(id: "machine.laptop.codex")?.adapter, .codexManagedRemote)
+    // The stored and shared configuration keeps the SSH form for other hosts.
+    XCTAssertEqual(
+      store.aiChatDestinations.first { $0.id == "machine.studio.opencode" }?.adapter,
+      .openCodeRemote
+    )
+    XCTAssertEqual(
+      store.aiChatMachineName(for: store.aiChatDestinations.first { $0.id == "machine.studio.opencode" }!),
+      "Studio"
+    )
   }
 }
