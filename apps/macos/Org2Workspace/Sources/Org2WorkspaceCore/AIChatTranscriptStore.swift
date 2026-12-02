@@ -87,6 +87,14 @@ final class AIChatTranscriptStore: @unchecked Sendable {
   static let eagerWorkingSetLimit = 16
   static let headsDirectoryName = "heads"
   private static let garbageCollectionGraceInterval: TimeInterval = 30 * 24 * 60 * 60
+  /// Every save writes a complete manifest, so superseded manifests are kept
+  /// only long enough to cover synchronization and an incomplete newest
+  /// commit. Writer heads and unmerged branch tips are kept regardless of age;
+  /// shards and attachments keep the longer grace interval.
+  static let manifestGraceInterval: TimeInterval = 2 * 24 * 60 * 60
+  /// Merged commit IDs that are always kept, newest last. Older IDs are kept
+  /// only while their manifest file is still present.
+  static let mergedCommitRecentLimit = 2_048
   private static let manifestAncestryLimit = 32
   private static let tombstoneLimit = 512
 
@@ -1342,7 +1350,7 @@ final class AIChatTranscriptStore: @unchecked Sendable {
       ancestorCommitIDs: ancestorCommitIDs,
       mergedCommitIDs: Self.recordingLineageOverflow(
         lineage, beyond: ancestorCommitIDs, in: priorManifest?.mergedCommitIDs
-      ),
+      ).map { boundedMergedCommitIDs($0, storeURL: storeURL) },
       threads: entries,
       selectedThreadID: snapshot.selectedThreadID,
       settlementSettings: snapshot.settlementSettings
@@ -2220,7 +2228,14 @@ final class AIChatTranscriptStore: @unchecked Sendable {
       && selectedThreadID == completeBase.selectedThreadID
       && context.settlementSettings == completeBase.settlementSettings
     let recordedMergedCommitIDs = Set(completeBase.mergedCommitIDs ?? [])
-    let commitsNeedingRecord = Set(mergedCommitIDs).subtracting([completeBase.commitID])
+    // A merged ID whose manifest was already collected protects nothing, so
+    // its absence from a bounded base is no reason to publish a new commit.
+    // Otherwise a peer's longer list would make every repair republish.
+    let collected = manifestInventory.collected(storeURL: storeURL)
+    let candidateCommitIDs = Set(candidates.map(\.commitID))
+    let commitsNeedingRecord = Set(mergedCommitIDs).subtracting([completeBase.commitID]).filter {
+      candidateCommitIDs.contains($0) || !collected.contains($0)
+    }
     if matchesCompleteBase && recordedMergedCommitIDs.isSuperset(of: commitsNeedingRecord) {
       return completeBase
     }
@@ -2231,13 +2246,28 @@ final class AIChatTranscriptStore: @unchecked Sendable {
       commitID: "recovered-\(UUID().uuidString.lowercased())",
       parentCommitID: completeBase.commitID,
       ancestorCommitIDs: ancestorCommitIDs,
-      mergedCommitIDs: Array(Set(mergedCommitIDs).union(
-        Set([completeBase.commitID] + (completeBase.ancestorCommitIDs ?? [])).subtracting(ancestorCommitIDs)
-      )).sorted(),
+      mergedCommitIDs: boundedMergedCommitIDs(
+        orderedMergedCommitIDs(
+          base: completeBase.mergedCommitIDs ?? [],
+          adding: Set(mergedCommitIDs).union(
+            Set([completeBase.commitID] + (completeBase.ancestorCommitIDs ?? [])).subtracting(ancestorCommitIDs)
+          )
+        ),
+        storeURL: storeURL
+      ),
       threads: entries,
       selectedThreadID: selectedThreadID,
       settlementSettings: context.settlementSettings
     )
+  }
+
+  /// Keeps the base commit's merged IDs in their recorded order and appends
+  /// the newly merged ones, so the newest IDs stay at the end where
+  /// `boundedMergedCommitIDs` keeps them.
+  static func orderedMergedCommitIDs(base: [String], adding added: Set<String>) -> [String] {
+    let kept = base.filter(added.contains)
+    let keptSet = Set(kept)
+    return kept + added.subtracting(keptSet).sorted()
   }
 
   private static func prefersRecoveryEntry(
@@ -2520,13 +2550,19 @@ final class AIChatTranscriptStore: @unchecked Sendable {
       ].compactMap { $0 }
     }
     let retainedManifests = [current, state.previous].compactMap { $0 } + headManifests
-    var retainedCommitFiles = Set(
-      retainedManifests.map { "\($0.commitID).json" }
-        + recentManifestFiles.map { "\($0.references.commitID).json" }
-    )
-    retainedCommitFiles.formUnion(recentManifestFiles.compactMap { file in
-      file.isImmutableCommit ? file.url.lastPathComponent : nil
-    })
+    var retainedCommitFiles = Set(retainedManifests.map { "\($0.commitID).json" })
+    // A branch tip the persisted current commit already merged adds nothing
+    // to the loaded history; it ages out with other superseded manifests.
+    // Unmerged tips and their parents stay until a commit records them.
+    let persisted = persistedManifest([current, state.previous].compactMap { $0 }, storeURL: storeURL)
+    let subsumed = persisted.map {
+      Set([$0.commitID] + ($0.ancestorCommitIDs ?? []) + ($0.mergedCommitIDs ?? []))
+    } ?? []
+    for file in recentManifestFiles where !subsumed.contains(file.references.commitID) {
+      retainedCommitFiles.insert("\(file.references.commitID).json")
+      if let parent = file.references.parentCommitID { retainedCommitFiles.insert("\(parent).json") }
+      if file.isImmutableCommit { retainedCommitFiles.insert(file.url.lastPathComponent) }
+    }
     // Historical manifests often repeat the same immutable shard. Collect
     // references incrementally and decode each legacy shard at most once,
     // rather than materializing every repeated thread entry in memory.
@@ -2564,9 +2600,14 @@ final class AIChatTranscriptStore: @unchecked Sendable {
       listed: recentScan.listedImmutableURLs,
       retaining: retainedCommitFiles,
       // A writer can publish a fresh manifest after the inventory above.
-      // Give fresh unseen manifests the same grace interval as shards and
-      // blobs so this sweep cannot delete an in-flight commit.
-      modifiedBefore: cutoff
+      // The manifest grace interval keeps this sweep from deleting an
+      // in-flight commit.
+      modifiedBefore: Date().addingTimeInterval(-manifestGraceInterval)
+    )
+    // Writers' heads can still list IDs that the current commit dropped.
+    recordCollectedMergedCommitIDs(
+      retainedManifests.flatMap { $0.mergedCommitIDs ?? [] },
+      storeURL: storeURL
     )
     removeUnretainedFiles(
       in: threadsDirectory(storeURL: storeURL),
@@ -3040,6 +3081,94 @@ final class AIChatTranscriptStore: @unchecked Sendable {
     let overflow = lineage.filter { !retained.contains($0) && seen.insert($0).inserted }
     guard !overflow.isEmpty else { return merged }
     return (merged ?? []) + overflow
+  }
+
+  /// Merged IDs name manifests that must not be reconciled again as unseen
+  /// branches. Once a merged manifest file is collected, its ID protects
+  /// nothing. Keep the newest IDs, which can name a commit that is still
+  /// synchronizing, and every ID that the last completed collection did not
+  /// observe as merged and gone.
+  static func boundedMergedCommitIDs(
+    _ values: [String],
+    collectedCommitIDs: Set<String>,
+    recentLimit: Int = mergedCommitRecentLimit
+  ) -> [String] {
+    guard values.count > recentLimit, !collectedCommitIDs.isEmpty else { return values }
+    let recentStart = values.count - recentLimit
+    return values.enumerated().compactMap { offset, value in
+      offset >= recentStart || !collectedCommitIDs.contains(value) ? value : nil
+    }
+  }
+
+  private static func boundedMergedCommitIDs(_ values: [String], storeURL: URL) -> [String] {
+    boundedMergedCommitIDs(
+      values,
+      collectedCommitIDs: manifestInventory.collected(storeURL: storeURL),
+      recentLimit: manifestInventory.recentLimit
+    )
+  }
+
+  static func setMergedCommitRecentLimitForTesting(_ limit: Int?) {
+    manifestInventory.setRecentLimit(limit)
+  }
+
+  /// Per store, the merged commit IDs whose manifests were absent after the
+  /// last completed collection.
+  private final class ManifestInventory: @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [String: Set<String>] = [:]
+    private var recentLimitOverride: Int?
+
+    var recentLimit: Int {
+      lock.lock()
+      defer { lock.unlock() }
+      return recentLimitOverride ?? AIChatTranscriptStore.mergedCommitRecentLimit
+    }
+
+    func setRecentLimit(_ limit: Int?) {
+      lock.lock()
+      recentLimitOverride = limit
+      lock.unlock()
+    }
+
+    func collected(storeURL: URL) -> Set<String> {
+      lock.lock()
+      defer { lock.unlock() }
+      return values[storeURL.path] ?? []
+    }
+
+    func record(_ collected: Set<String>, storeURL: URL) {
+      lock.lock()
+      values[storeURL.path] = collected
+      lock.unlock()
+    }
+  }
+
+  private static let manifestInventory = ManifestInventory()
+
+  /// Records which merged IDs no longer name a manifest. Only IDs that
+  /// retained commits listed as merged before this listing qualify, so a
+  /// commit published or synchronized afterward is never mistaken for a
+  /// collected one. Each collection replaces the previous record.
+  private static func recordCollectedMergedCommitIDs(_ merged: [String], storeURL: URL) {
+    guard let names = try? FileManager.default.contentsOfDirectory(
+      atPath: manifestsDirectory(storeURL: storeURL).path
+    ) else { return }
+    let present = Set(names.compactMap { name in
+      name.hasSuffix(".json") ? String(name.dropLast(5)) : nil
+    })
+    manifestInventory.record(Set(merged).subtracting(present), storeURL: storeURL)
+  }
+
+  /// The newest of `manifests` that is persisted as an immutable commit. A
+  /// reconciled in-memory state has not recorded its merged branches yet, so
+  /// it never authorizes collecting them.
+  private static func persistedManifest(_ manifests: [Manifest], storeURL: URL) -> Manifest? {
+    manifests.first { manifest in
+      FileManager.default.fileExists(
+        atPath: manifestsDirectory(storeURL: storeURL).appendingPathComponent("\(manifest.commitID).json").path
+      )
+    }
   }
 
   private static func boundedCommitIDs(_ values: [String]) -> [String] {
