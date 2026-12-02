@@ -91,6 +91,25 @@ final class AIChatSharedRoomDefaultDestinationTests: XCTestCase {
   }
 
   @MainActor
+  func testNewRoomTakesItsTitleFromTheFirstMessage() async throws {
+    let recorder = AIChatDefaultDestinationRecorder()
+    let (store, cleanup) = try makeStore(recorder: recorder)
+    defer { cleanup() }
+    store.createAIChatSharedRoom()
+    XCTAssertEqual(store.selectedAIChatThread?.title, "Shared AI Room")
+
+    await store.sendAIChatMessage(text: "@codex plan the launch checklist")
+
+    let title = try XCTUnwrap(store.selectedAIChatThread?.title)
+    XCTAssertNotEqual(title, "Shared AI Room")
+    XCTAssertFalse(title.contains("@"), title)
+    XCTAssertEqual(title, "Plan launch checklist")
+
+    await store.sendAIChatMessage(text: "@codex now something else entirely")
+    XCTAssertEqual(store.selectedAIChatThread?.title, title, "Later messages keep the room's title")
+  }
+
+  @MainActor
   func testBlankRoomAdoptsItsFirstAddressedAgentAsTheDefault() async throws {
     let recorder = AIChatDefaultDestinationRecorder()
     let (store, cleanup) = try makeStore(recorder: recorder)

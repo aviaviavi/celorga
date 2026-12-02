@@ -258,7 +258,7 @@ extension WorkspaceStore {
 
   public func createAIChatSharedRoom() {
     createAIChatThread(
-      title: "Shared AI Room",
+      title: Self.aiChatSharedRoomPlaceholderTitle,
       statusText: "Shared room ready · @mention an agent to request a response",
       runtime: .openClaw,
       isSharedRoom: true,

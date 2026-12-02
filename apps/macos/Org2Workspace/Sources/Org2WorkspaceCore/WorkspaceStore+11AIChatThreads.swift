@@ -2253,6 +2253,8 @@ extension WorkspaceStore {
     }
   }
 
+  nonisolated static let aiChatSharedRoomPlaceholderTitle = "Shared AI Room"
+
   nonisolated static func aiChatThreadTitle(
     from messages: [AIChatMessage],
     fallback: String = "New Chat"
@@ -2271,7 +2273,10 @@ extension WorkspaceStore {
     let heuristicTitle = aiChatThreadTitle(from: messages, fallback: current.title)
     let currentTitle = normalizedAIChatThreadTitle(current.title)
     let hasExistingUserMessage = current.messages.contains(where: { $0.role == .user })
+    // A new shared room starts as "Shared AI Room"; like "New Chat", that
+    // placeholder gives way to a title drawn from the first message.
     if currentTitle == "New Chat"
+      || (current.isSharedRoom && currentTitle == aiChatSharedRoomPlaceholderTitle)
       || (hasExistingUserMessage && currentTitle == aiChatThreadTitle(from: current.messages, fallback: currentTitle)) {
       return heuristicTitle
     }
@@ -2317,6 +2322,8 @@ extension WorkspaceStore {
 
   nonisolated private static func normalizedAIChatTitleSource(_ content: String) -> String {
     content
+      // Leading @mentions address an agent; they are not the topic.
+      .replacingOccurrences(of: #"^\s*(?:@[\w.-]+[,:]?\s+)+"#, with: "", options: .regularExpression)
       .replacingOccurrences(of: #"https?://\S+"#, with: " ", options: .regularExpression)
       .replacingOccurrences(of: #"\[[^\]]+\]\([^)]+\)"#, with: " ", options: .regularExpression)
       .replacingOccurrences(of: #"<image[^>]*>"#, with: " ", options: .regularExpression)
