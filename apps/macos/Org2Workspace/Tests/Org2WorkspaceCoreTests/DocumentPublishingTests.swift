@@ -191,6 +191,59 @@ final class DocumentPublishingTests: XCTestCase {
     XCTAssertFalse(updated.contains(":ORG2_PUBLISH_GOOGLE_DOCS_VERSION: 7"))
   }
 
+  func testGooglePublicationBindingCarriesThePublishingAccountAndClientAcrossMacs() throws {
+    let source = "#+TITLE: Shared Brief\n\n* Findings\nBody\n"
+    let url = try XCTUnwrap(URL(string: "https://docs.google.com/document/d/doc-shared/edit"))
+    let first = GoogleDrivePublicationBinding(
+      format: .googleDocs,
+      fileID: "doc-shared",
+      url: url,
+      version: "3",
+      accountEmail: "Ada@Example.com",
+      oauthClientID: "client-one.apps.googleusercontent.com"
+    )
+    let persisted = try XCTUnwrap(GoogleDrivePublicationBinding.sourceText(source, upserting: first))
+    XCTAssertTrue(persisted.contains(":ORG2_PUBLISH_GOOGLE_DOCS_ACCOUNT: ada@example.com"))
+    XCTAssertTrue(persisted.contains(":ORG2_PUBLISH_GOOGLE_DOCS_OAUTH_CLIENT: client-one.apps.googleusercontent.com"))
+
+    // Another Mac reads the synced file and has no local record of the file.
+    let restored = try XCTUnwrap(GoogleDrivePublicationBinding.binding(for: .googleDocs, in: persisted, line: nil))
+    XCTAssertEqual(restored.accountEmail, "ada@example.com")
+    XCTAssertEqual(restored.oauthClientID, "client-one.apps.googleusercontent.com")
+
+    let suite = "celorga-google-binding-tests-\(UUID().uuidString)"
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let accounts = ["other@example.com", "ada@example.com"].map { email in
+      GoogleDriveOAuthCredential(
+        clientID: "client-one.apps.googleusercontent.com",
+        accessToken: "a",
+        refreshToken: email,
+        expirationDate: Date(),
+        scope: GoogleDriveOAuthClient.driveFileScope,
+        accountEmail: email
+      )
+    }
+    GoogleDriveAccountPreferences.recordPublication(fileID: "unrelated", accountID: "other@example.com", defaults: defaults)
+    XCTAssertEqual(GoogleDriveAccountPreferences.publishingAccountID(for: restored, defaults: defaults), "ada@example.com")
+    XCTAssertEqual(
+      GoogleDriveAccountPreferences.preferredAccountID(
+        among: accounts,
+        linkedFileID: restored.fileID,
+        linkedAccountEmail: restored.accountEmail,
+        defaults: defaults
+      ),
+      "ada@example.com",
+      "the account saved with the link wins over this Mac's last-used account"
+    )
+
+    // A republish by an unidentified account drops the stale account.
+    let second = GoogleDrivePublicationBinding(format: .googleDocs, fileID: "doc-shared", url: url, version: "4")
+    let updated = try XCTUnwrap(GoogleDrivePublicationBinding.sourceText(persisted, upserting: second))
+    XCTAssertFalse(updated.contains("_ACCOUNT:"))
+    XCTAssertFalse(updated.contains("_OAUTH_CLIENT:"))
+  }
+
   func testGooglePublicationBindingCreatesAFilePropertyDrawerWhenMissing() throws {
     let source = "#+TITLE: New Brief\n\n* Findings\nBody\n"
     let url = try XCTUnwrap(URL(string: "https://drive.google.com/file/d/pdf-stable/view"))

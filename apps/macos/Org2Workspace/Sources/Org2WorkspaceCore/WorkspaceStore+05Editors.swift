@@ -309,7 +309,9 @@ extension WorkspaceStore {
 
   public func publishDocument(
     _ request: DocumentPublishRequest,
-    googleAccessToken: String? = nil
+    googleAccessToken: String? = nil,
+    googleAccountEmail: String? = nil,
+    googleOAuthClientID: String? = nil
   ) async throws -> DocumentPublishOutcome {
     guard request.destination.formats.contains(request.format) else {
       throw DocumentPublishingError.unsupportedFormat
@@ -427,7 +429,9 @@ extension WorkspaceStore {
         url: url,
         version: result.destinationString("version"),
         publishedAt: Date(),
-        scopeLine: request.line
+        scopeLine: request.line,
+        accountEmail: googleAccountEmail,
+        oauthClientID: googleOAuthClientID
       )
       do {
         try await persistGoogleDrivePublication(binding, in: sourceFile)

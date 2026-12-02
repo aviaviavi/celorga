@@ -88,8 +88,10 @@ struct DocumentPublishSheet: View {
     .onChange(of: scope) { _, _ in invalidatePreview() }
     .onChange(of: googleFolderID) { _, _ in invalidatePreview() }
     .onChange(of: existingGooglePublication?.fileID) { _, fileID in
-      if let fileID,
-         let linked = GoogleDriveAccountPreferences.accountID(forFileID: fileID),
+      if fileID != nil,
+         let linked = existingGooglePublication.flatMap({
+           GoogleDriveAccountPreferences.publishingAccountID(for: $0)
+         }),
          googleAccounts.contains(where: { $0.accountID == linked }) {
         selectedGoogleAccountID = linked
       }
@@ -348,9 +350,22 @@ struct DocumentPublishSheet: View {
             }
           }
           if let linked = existingGooglePublication,
-             let owner = GoogleDriveAccountPreferences.accountID(forFileID: linked.fileID),
+             let owner = GoogleDriveAccountPreferences.publishingAccountID(for: linked),
              owner != googleCredential.accountID {
-            Label("This file was last published from \(googleAccounts.first { $0.accountID == owner }?.accountLabel ?? owner). The selected account can update it only if it has edit access.", systemImage: "person.crop.circle.badge.exclamationmark")
+            if let ownerAccount = googleAccounts.first(where: { $0.accountID == owner }) {
+              Label("This file was last published from \(ownerAccount.accountLabel). The selected account can update it only if it has edit access.", systemImage: "person.crop.circle.badge.exclamationmark")
+                .font(.caption)
+                .foregroundStyle(.orange)
+            } else {
+              Label("This file was last published from \(owner), which is not connected on this Mac. Google lets Celorga update a file only from an account that can see it; choose Add Another Google Account… and sign in as \(owner).", systemImage: "person.crop.circle.badge.exclamationmark")
+                .font(.caption)
+                .foregroundStyle(.orange)
+            }
+          }
+          if let linked = existingGooglePublication,
+             let linkedClientID = linked.oauthClientID,
+             linkedClientID != googleCredential.clientID {
+            Label("This file was published through a different Google OAuth client (\(abbreviatedClientID(linkedClientID))). Google's drive.file access belongs to the client that created the file, so this Mac can update it only after connecting through that same client.", systemImage: "key.slash")
               .font(.caption)
               .foregroundStyle(.orange)
           }
@@ -737,6 +752,7 @@ struct DocumentPublishSheet: View {
     defer { isWorking = false }
     do {
       var googleAccessToken: String?
+      var googleAccount: GoogleDriveOAuthCredential?
       if destination == .googleDrive {
         guard let credential = googleCredential else {
           throw DocumentPublishingError.missingGoogleCredential
@@ -745,12 +761,15 @@ struct DocumentPublishSheet: View {
         googleAccounts = try GoogleDriveOAuthCredentialKeychain.saveCredential(currentCredential)
         selectedGoogleAccountID = currentCredential.accountID
         googleAccessToken = currentCredential.accessToken
+        googleAccount = currentCredential
       }
       let published = try await store.publishDocument(
         request,
-        googleAccessToken: googleAccessToken
+        googleAccessToken: googleAccessToken,
+        googleAccountEmail: googleAccount?.accountEmail,
+        googleOAuthClientID: googleAccount?.clientID
       )
-      if case .googleDrive(_, _, let fileID, _, _) = published, let account = googleCredential {
+      if case .googleDrive(_, _, let fileID, _, _) = published, let account = googleAccount {
         GoogleDriveAccountPreferences.recordPublication(fileID: fileID, accountID: account.accountID)
       }
       outcome = published
@@ -801,7 +820,8 @@ struct DocumentPublishSheet: View {
   private func selectPreferredGoogleAccount() {
     selectedGoogleAccountID = GoogleDriveAccountPreferences.preferredAccountID(
       among: googleAccounts,
-      linkedFileID: existingGooglePublication?.fileID
+      linkedFileID: existingGooglePublication?.fileID,
+      linkedAccountEmail: existingGooglePublication?.accountEmail
     )
   }
 

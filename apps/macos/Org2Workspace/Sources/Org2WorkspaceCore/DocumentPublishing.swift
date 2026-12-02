@@ -134,6 +134,13 @@ public struct GoogleDrivePublicationBinding: Identifiable, Hashable, Sendable {
   public let version: String?
   public let publishedAt: Date?
   public let scopeLine: Int?
+  /// The Google account that last published the file. Saved with the link so
+  /// another Mac sharing the corpus can pick, or ask for, the same account.
+  public let accountEmail: String?
+  /// The OAuth client that last published the file. Google's `drive.file`
+  /// grant belongs to a client's Cloud project, so only that client can see
+  /// the file; a client ID is public and is not a credential.
+  public let oauthClientID: String?
 
   public init(
     format: DocumentPublishFormat,
@@ -141,7 +148,9 @@ public struct GoogleDrivePublicationBinding: Identifiable, Hashable, Sendable {
     url: URL,
     version: String? = nil,
     publishedAt: Date? = nil,
-    scopeLine: Int? = nil
+    scopeLine: Int? = nil,
+    accountEmail: String? = nil,
+    oauthClientID: String? = nil
   ) {
     self.format = format
     self.fileID = fileID.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -150,6 +159,8 @@ public struct GoogleDrivePublicationBinding: Identifiable, Hashable, Sendable {
     self.version = normalizedVersion?.isEmpty == false ? normalizedVersion : nil
     self.publishedAt = publishedAt
     self.scopeLine = scopeLine
+    self.accountEmail = GoogleAccountIdentity.normalizedEmail(accountEmail)
+    self.oauthClientID = GoogleDriveOAuthConfiguration.normalizedClientID(oauthClientID)
   }
 
   public var id: String {
@@ -206,7 +217,9 @@ public struct GoogleDrivePublicationBinding: Identifiable, Hashable, Sendable {
         url: url,
         version: normalizedPropertyValue(CelorgaNames.property("\(stem)_VERSION", in: properties)),
         publishedAt: publishedAt,
-        scopeLine: target.scopeLine
+        scopeLine: target.scopeLine,
+        accountEmail: normalizedPropertyValue(CelorgaNames.property("\(stem)_ACCOUNT", in: properties)),
+        oauthClientID: normalizedPropertyValue(CelorgaNames.property("\(stem)_OAUTH_CLIENT", in: properties))
       )
     }
   }
@@ -237,6 +250,8 @@ public struct GoogleDrivePublicationBinding: Identifiable, Hashable, Sendable {
       ("\(stem)_URL", binding.url.absoluteString),
       ("\(stem)_VERSION", binding.version),
       ("\(stem)_PUBLISHED_AT", publishedAt),
+      ("\(stem)_ACCOUNT", binding.accountEmail),
+      ("\(stem)_OAUTH_CLIENT", binding.oauthClientID),
     ]
     values = values.map { key, value in
       (key, value.map(sanitizedPropertyValue))
@@ -954,14 +969,30 @@ public enum GoogleDriveAccountPreferences {
     defaults.set(map, forKey: fileAccountsKey)
   }
 
-  /// The account to preselect: the one that published the linked file, then
-  /// the last account used, then the first connected account.
+  /// The account that last published a linked file: the account saved with
+  /// the link, which syncs with the corpus and so also covers a publish from
+  /// another Mac, then the account this Mac recorded for the file.
+  public static func publishingAccountID(
+    for binding: GoogleDrivePublicationBinding,
+    defaults: UserDefaults = .standard
+  ) -> String? {
+    binding.accountEmail ?? accountID(forFileID: binding.fileID, defaults: defaults)
+  }
+
+  /// The account to preselect: the account saved with the linked file, then
+  /// the one this Mac used for it, then the last account used, then the first
+  /// connected account.
   public static func preferredAccountID(
     among credentials: [GoogleDriveOAuthCredential],
     linkedFileID: String?,
+    linkedAccountEmail: String? = nil,
     defaults: UserDefaults = .standard
   ) -> String? {
     let ids = Set(credentials.map(\.accountID))
+    if let email = GoogleAccountIdentity.normalizedEmail(linkedAccountEmail),
+       ids.contains(email) {
+      return email
+    }
     if let linkedFileID,
        let linked = accountID(forFileID: linkedFileID, defaults: defaults),
        ids.contains(linked) {

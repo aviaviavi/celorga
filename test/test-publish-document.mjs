@@ -421,6 +421,28 @@ y: value
   );
   assert.deepEqual(missingEtagCalls.map((call) => call.init.method), ["GET"]);
 
+  // A file published from another Mac through a different account or OAuth
+  // client is invisible to drive.file, so Drive reports it as missing.
+  const invisibleCalls = [];
+  await assert.rejects(
+    () => publishToGoogleDocs(prepared, {
+      accessToken: "ephemeral-test-token",
+      documentId: "doc-elsewhere",
+      replaceExisting: true,
+      fetchImpl: async (url, init) => {
+        invisibleCalls.push({ url: String(url), init });
+        return new Response(JSON.stringify({ error: { code: 404, message: "File not found: doc-elsewhere." } }), { status: 404 });
+      },
+    }),
+    (error) => {
+      assert.match(error.message, /cannot find Google Docs file doc-elsewhere/);
+      assert.match(error.message, /same Google account through the same OAuth client/);
+      assert.doesNotMatch(error.message, /ephemeral-test-token/);
+      return true;
+    },
+  );
+  assert.deepEqual(invisibleCalls.map((call) => call.init.method), ["GET"], "an invisible file must stop before any upload");
+
   const commentedCalls = [];
   await assert.rejects(
     () => publishToGoogleDocs(prepared, {

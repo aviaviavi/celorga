@@ -1161,6 +1161,15 @@ export async function publishToGoogleWorkspace(
     method: "GET",
     headers: { authorization },
   });
+  if (metadataResponse.status === 404) {
+    // drive.file hides files this OAuth client did not create for this account,
+    // so a file published from another Mac reads as missing, not forbidden.
+    throw new Error(
+      `Google Drive cannot find ${spec.displayName} file ${options.documentId} for the connected account. `
+        + "Celorga's drive.file access covers only files published by the same Google account through the same OAuth client. "
+        + "Sign in with the account that published it, through the same OAuth client, or remove the saved Google Drive link properties from the document to publish a new copy.",
+    );
+  }
   const current = await googleJsonResponse<GoogleDriveV2FileMetadata>(metadataResponse, "metadata check", [accessToken]);
   if (current.labels?.trashed) throw new Error(`The ${spec.displayName} file is in the trash`);
   if (current.mimeType !== spec.targetMediaType) throw new Error(`The target Google Drive file is not a ${spec.displayName} file`);
