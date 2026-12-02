@@ -4,6 +4,22 @@ All notable changes to the Celorga VS Code extension (formerly Org2) are documen
 
 ## Unreleased
 
+## 0.10.3 - 2026-12-02
+
+## Highlights
+
+- Start a chat from the iPhone’s Chat tab with photos, dictation, and agent, model, and reasoning controls. The Capture tab is always one tap away, and the sidebar provides pinned files and entries, daily notes, agenda, and approvals.
+- Reach agents on specific Macs and servers from a paired device or shared room. Chat adds Codex Fast mode, more accurate Claude Code model and reasoning choices, Google Antigravity destinations, and a Gemini API preset.
+- Publish a document or PDF as a revocable public link from a user-owned S3-compatible bucket, including Cloudflare R2 or Amazon S3.
+- Resume a stopped meeting recording into the same meeting and transcript. On Mac, pin individual entries, open links in a new tab, and use Command-E to edit the current document.
+- Refresh chats faster on iPhone by fetching only changed conversations, and reduce background storage work on Mac for large chat histories and corpora.
+
+## Install
+
+Choose the Apple Silicon or Intel image for your Mac. Both macOS images are Developer ID-signed, notarized, and stapled. The iPhone beta is distributed separately through TestFlight.
+
+[Full changelog](https://github.com/aviaviavi/celorga/compare/0.10.2...0.10.3)
+
 ## 0.10.2 - 2026-11-24
 
 ## Highlights
