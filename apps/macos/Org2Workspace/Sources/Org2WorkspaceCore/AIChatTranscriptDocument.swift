@@ -665,7 +665,7 @@ struct AIChatTranscriptDocument: View {
       guard let selections = AIChatChoices.selections(fromDetail: detail),
             let answer = AIChatChoices.answer(selecting: selections, in: uuid, messages: messages)
       else { return }
-      Task { await store.sendAIChatMessage(text: answer) }
+      Task { await store.sendAIChatChoiceAnswer(answer) }
     default: break
     }
   }

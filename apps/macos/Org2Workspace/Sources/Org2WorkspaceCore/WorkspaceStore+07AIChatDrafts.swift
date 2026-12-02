@@ -1694,6 +1694,16 @@ extension WorkspaceStore {
     }
   }
 
+  /// Sends an option picked in a reply's choices block as the next message.
+  /// It never passes through the composer, so the draft is left exactly as
+  /// the user had it rather than showing the picked option until the turn
+  /// ends.
+  public func sendAIChatChoiceAnswer(_ answer: String) async {
+    let text = answer.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !text.isEmpty else { return }
+    await sendAIChatMessage(text, attachments: [])
+  }
+
   public func sendAIChatMessage(text rawText: String) async {
     let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !text.isEmpty else { return }

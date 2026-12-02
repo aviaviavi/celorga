@@ -81,4 +81,48 @@ final class AIChatChoicesTests: XCTestCase {
     XCTAssertTrue(script.contains("post('choice',id,JSON.stringify(values))"))
     XCTAssertTrue(script.contains(":has(~ article.user)"))
   }
+
+  func testPickingAChoiceNeverFillsTheComposer() async throws {
+    let suiteName = "AIChatChoices.Composer.\(UUID().uuidString)"
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+    let root = FileManager.default.temporaryDirectory
+      .appendingPathComponent(suiteName, isDirectory: true)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer {
+      defaults.removePersistentDomain(forName: suiteName)
+      try? FileManager.default.removeItem(at: root)
+    }
+    let observer = ComposerObserver()
+    let store = WorkspaceStore(
+      defaults: defaults,
+      aiChatTranscriptURL: root.appendingPathComponent("chat.json"),
+      aiChatSendHandler: { _, _, _, _ in
+        await observer.record()
+        return "Noted"
+      },
+      legacyDefaultsDomains: []
+    )
+    observer.store = store
+    store.setCorpusRoot(root, persistsDefault: false)
+    _ = store.createAIChatThread(runtime: .openClaw)
+
+    await store.sendAIChatChoiceAnswer("Yes")
+    XCTAssertEqual(observer.drafts, [""], "The picked option must not appear in the composer while the turn runs")
+    XCTAssertEqual(store.aiChatDraft, "")
+    XCTAssertEqual(store.aiChatMessages.first(where: { $0.role == .user })?.content, "Yes")
+
+    store.aiChatDraft = "half-typed thought"
+    await store.sendAIChatChoiceAnswer("No, wait")
+    XCTAssertEqual(store.aiChatDraft, "half-typed thought", "A pick leaves the user's own draft alone")
+  }
+}
+
+@MainActor
+private final class ComposerObserver {
+  weak var store: WorkspaceStore?
+  private(set) var drafts: [String] = []
+
+  func record() {
+    drafts.append(store?.aiChatDraft ?? "<no store>")
+  }
 }
