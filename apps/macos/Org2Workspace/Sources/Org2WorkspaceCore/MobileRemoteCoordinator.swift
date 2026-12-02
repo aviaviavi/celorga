@@ -957,7 +957,7 @@ public final class MobileRemoteCoordinator: ObservableObject {
       } catch {
         return .error(error.localizedDescription, statusCode: 400)
       }
-      guard let destinationThreadID = store.sendAIChatRemoteMessageDestination(
+      guard let destinationThreadID = await store.sendAIChatRemoteMessageFollowingFork(
         payload.content,
         attachments: payload.attachments,
         threadID: threadID,

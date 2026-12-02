@@ -843,6 +843,33 @@ extension WorkspaceStore {
     ) != nil
   }
 
+  /// Sends a message from another device and returns the thread it landed
+  /// in. A cold thread is loaded first when the message @mentions another
+  /// agent, so the shared room it forks into is created now and its ID goes
+  /// back to the sender, instead of the fork happening after the original
+  /// thread's ID was already returned.
+  @discardableResult
+  public func sendAIChatRemoteMessageFollowingFork(
+    _ rawText: String,
+    attachments: [AIChatAttachment] = [],
+    threadID: UUID,
+    delivery: AIChatMessageDeliveryPreference = .automatic,
+    origin: AIChatMessageProvenance? = nil
+  ) async -> UUID? {
+    if unloadedAIChatThreadIDs.contains(threadID),
+       let thread = aiChatThread(withID: threadID),
+       aiChatMessageForksIntoSharedRoom(rawText, source: thread) {
+      _ = await hydrateAIChatThreadIfNeeded(threadID)
+    }
+    return sendAIChatRemoteMessageDestination(
+      rawText,
+      attachments: attachments,
+      threadID: threadID,
+      delivery: delivery,
+      origin: origin
+    )
+  }
+
   @discardableResult
   public func sendAIChatRemoteMessageDestination(
     _ rawText: String,

@@ -1116,13 +1116,22 @@ extension WorkspaceStore {
     }
   }
 
+  /// Whether sending `text` in `source` forks it into a shared room: the
+  /// thread has one agent and the text @mentions a different one.
+  func aiChatMessageForksIntoSharedRoom(_ text: String, source: AIChatThread) -> Bool {
+    guard !source.isSharedRoom else { return false }
+    return AIChatDestinationRouting(text, destinations: enabledAIChatDestinations)
+      .destinationIDs
+      .contains(where: { $0 != source.destinationID })
+  }
+
   func aiChatDestinationThreadID(
     for text: String,
     sourceThreadID: UUID,
     selectsFork: Bool
   ) -> UUID {
     guard let source = aiChatThreads.first(where: { $0.id == sourceThreadID }),
-          !source.isSharedRoom
+          aiChatMessageForksIntoSharedRoom(text, source: source)
     else {
       return sourceThreadID
     }
@@ -1130,9 +1139,6 @@ extension WorkspaceStore {
       text,
       destinations: enabledAIChatDestinations
     )
-    guard routing.destinationIDs.contains(where: { $0 != source.destinationID }) else {
-      return sourceThreadID
-    }
     let forkedID = forkHydratedAIChatThread(
       sourceThreadID,
       selectsThread: selectsFork,

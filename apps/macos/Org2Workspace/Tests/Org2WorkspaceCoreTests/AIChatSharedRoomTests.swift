@@ -406,6 +406,60 @@ final class AIChatSharedRoomTests: XCTestCase {
   }
 
   @MainActor
+  func testRemoteMentionInAColdThreadReturnsTheForkedSharedRoom() async throws {
+    let root = FileManager.default.temporaryDirectory
+      .appendingPathComponent("org2-cold-mention-fork-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let transcriptURL = root.appendingPathComponent("chat.json")
+    let selected = AIChatThread(title: "Selected", sessionKey: "selected", messages: [
+      AIChatMessage(role: .user, content: "hello")
+    ])
+    // Fill the eager working set so the phone's thread loads cold.
+    let fillers = (0..<AIChatTranscriptStore.eagerWorkingSetLimit).map { index in
+      AIChatThread(title: "Filler \(index)", sessionKey: "filler-\(index)", messages: [
+        AIChatMessage(role: .user, content: "filler \(index)")
+      ])
+    }
+    let cold = AIChatThread(title: "Phone thread", sessionKey: "phone", messages: [
+      AIChatMessage(role: .user, content: "Start with OpenClaw"),
+      AIChatMessage(role: .assistant, content: "OpenClaw answer", authorRuntime: .openClaw)
+    ])
+    try AIChatTranscriptStore.shared.flush(
+      AIChatTranscriptSnapshot(
+        threads: [selected] + fillers + [cold],
+        selectedThreadID: selected.id,
+        settlementSettings: AIChatThreadSettlementSettings()
+      ),
+      legacyURL: transcriptURL
+    )
+    let suiteName = "AIChatSharedRoom.ColdMentionFork.\(UUID().uuidString)"
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+    let store = WorkspaceStore(
+      defaults: defaults,
+      aiChatTranscriptURL: transcriptURL,
+      aiChatSendHandler: { _, _, _, _ in "OpenClaw answer" },
+      codexSendHandlerForTesting: { _, _, _ in "Codex joined" },
+      legacyDefaultsDomains: []
+    )
+    store.selectedSurface = .aiChat
+    XCTAssertTrue(store.unloadedAIChatThreadIDsForTesting.contains(cold.id))
+
+    let destinationID = await store.sendAIChatRemoteMessageFollowingFork(
+      "@Codex review this conversation",
+      threadID: cold.id
+    )
+
+    let roomID = try XCTUnwrap(destinationID)
+    XCTAssertNotEqual(roomID, cold.id, "The phone must be sent to the shared room it forked into")
+    let room = try XCTUnwrap(store.aiChatThreads.first(where: { $0.id == roomID }))
+    XCTAssertTrue(room.isSharedRoom)
+    XCTAssertEqual(room.messages.first?.content, "Start with OpenClaw")
+    XCTAssertEqual(store.selectedAIChatThreadID, selected.id, "A phone send must not move the Mac's selection")
+  }
+
+  @MainActor
   func testSharedRoomStoresAnIndependentModelForEachHarness() throws {
     let root = FileManager.default.temporaryDirectory
       .appendingPathComponent("org2-shared-models-\(UUID().uuidString)", isDirectory: true)
