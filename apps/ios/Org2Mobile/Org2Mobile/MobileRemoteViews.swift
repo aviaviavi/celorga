@@ -1863,6 +1863,14 @@ struct MobileRemoteThreadView: View {
             MobileRemoteMessageBubble(message: message) { citation in
               selectedFileCitation = citation
             }
+              .environment(
+                \.mobileRemoteChoiceAnswer,
+                MobileRemoteMessageMarkup.acceptsChoiceAnswer(
+                  messageID: message.id,
+                  in: messages,
+                  isBusy: isSending || optimisticMessage != nil
+                ) ? { answer in sendChoiceAnswer(answer) } : nil
+              )
               .id(message.id)
           }
 
@@ -2566,13 +2574,24 @@ struct MobileRemoteThreadView: View {
     }
   }
 
-  private func sendMessage(delivery: String? = nil) {
-    let message = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-    let sentAttachments = attachments
-    if voiceTranscriber.isRecording {
-      voiceTranscriber.stop()
+  /// Sends the option(s) picked in a reply's choices block. The answer goes
+  /// out as its own message; the composer's draft is left as it was.
+  private func sendChoiceAnswer(_ answer: String) {
+    guard !isSending else { return }
+    sendMessage(answer: answer)
+  }
+
+  private func sendMessage(delivery: String? = nil, answer: String? = nil) {
+    let isChoiceAnswer = answer != nil
+    let message = (answer ?? draft).trimmingCharacters(in: .whitespacesAndNewlines)
+    let sentAttachments = isChoiceAnswer ? [] : attachments
+    guard !message.isEmpty || !sentAttachments.isEmpty else { return }
+    if !isChoiceAnswer {
+      if voiceTranscriber.isRecording {
+        voiceTranscriber.stop()
+      }
+      voiceTranscriber.cancel()
     }
-    voiceTranscriber.cancel()
     let pendingMessage = MobileRemoteChatMessage(
       id: UUID(),
       role: "user",
@@ -2595,10 +2614,12 @@ struct MobileRemoteThreadView: View {
     isNearChatBottom = true
     // Make send feel local even when the selected host is slow to acknowledge it.
     // The field remains focused, so the next message can be typed immediately.
-    draft = ""
-    dictationPrefix = ""
-    attachments = []
-    selectedPhotoItems = []
+    if !isChoiceAnswer {
+      draft = ""
+      dictationPrefix = ""
+      attachments = []
+      selectedPhotoItems = []
+    }
     optimisticMessage = pendingMessage
     isSending = true
     Task {
@@ -2614,8 +2635,10 @@ struct MobileRemoteThreadView: View {
         }
       } else {
         optimisticMessage = nil
-        draft = Self.restoringFailedSend(message, before: draft)
-        attachments = Self.restoringFailedAttachments(sentAttachments, before: attachments)
+        if !isChoiceAnswer {
+          draft = Self.restoringFailedSend(message, before: draft)
+          attachments = Self.restoringFailedAttachments(sentAttachments, before: attachments)
+        }
       }
       isSending = false
     }
@@ -2767,7 +2790,7 @@ private struct MobileRemoteFullMessageTextView: View {
   private var containsTable: Bool {
     MobileRemoteMessageMarkup.renderedBlocks(for: content).contains {
       switch $0 {
-      case .table, .image: return true
+      case .table, .image, .choices: return true
       case .text: return false
       }
     }
@@ -3324,7 +3347,7 @@ struct CorpusFileBrowserView: View {
   }
 }
 
-private enum MobileRemoteMessageMarkup {
+enum MobileRemoteMessageMarkup {
   struct Table: Equatable {
     let rows: [[String]]
     let headerRowCount: Int
@@ -3338,6 +3361,88 @@ private enum MobileRemoteMessageMarkup {
     case text(String)
     case table(Table)
     case image(ImageReference)
+    case choices(Choices)
+  }
+
+  /// A `#+begin_src choices` block: an optional question line and one
+  /// `- option` line per answer; `:multiple` allows picking several. Mirrors
+  /// `parseChoicesBlock` in the shared renderer and `AIChatChoices` on the Mac.
+  struct Choices: Equatable {
+    let prompt: String
+    let options: [String]
+    let multiple: Bool
+
+    /// Matches `CHOICES_MAX_OPTIONS` in the renderer.
+    static let maximumOptions = 20
+
+    /// The text sent for `selections`: the picked options in block order.
+    func answer(selecting selections: Set<String>) -> String? {
+      let picked = options.filter(selections.contains)
+      guard !picked.isEmpty, multiple || picked.count == 1 else { return nil }
+      return picked.joined(separator: ", ")
+    }
+  }
+
+  static func choices(body: [String], parameters: String) -> Choices {
+    var prompt: [String] = []
+    var options: [String] = []
+    for line in body {
+      let trimmed = line.trimmingCharacters(in: .whitespaces)
+      if let option = choiceOption(in: trimmed) {
+        if !options.contains(option), options.count < Choices.maximumOptions { options.append(option) }
+      } else if !trimmed.isEmpty {
+        prompt.append(trimmed)
+      }
+    }
+    let words = parameters.split(whereSeparator: \.isWhitespace).map { $0.lowercased() }
+    var multiple = false
+    if let index = words.firstIndex(of: ":multiple") {
+      let value = words.indices.contains(index + 1) ? words[index + 1] : ""
+      multiple = !["no", "nil", "false"].contains(value)
+    }
+    return Choices(prompt: prompt.joined(separator: " "), options: options, multiple: multiple)
+  }
+
+  private static func choiceOption(in line: String) -> String? {
+    guard let marker = line.first, marker == "-" || marker == "+" else { return nil }
+    var rest = line.dropFirst()
+    guard rest.first?.isWhitespace == true else { return nil }
+    rest = rest.drop(while: \.isWhitespace)
+    // `- [ ] Option` is accepted as a plain option.
+    for box in ["[]", "[ ]", "[x]", "[X]", "[-]"] where rest.hasPrefix(box) {
+      let after = rest.dropFirst(box.count)
+      if after.first?.isWhitespace == true, after.contains(where: { !$0.isWhitespace }) {
+        rest = after.drop(while: \.isWhitespace)
+      }
+      break
+    }
+    let option = rest.trimmingCharacters(in: .whitespaces)
+    return option.isEmpty ? nil : option
+  }
+
+  /// The parameters after `#+begin_src choices`, or nil for any other line.
+  private static func choicesParameters(in directive: String) -> String? {
+    let trimmed = directive.trimmingCharacters(in: .whitespaces)
+    guard trimmed.lowercased().hasPrefix("#+begin_src") else { return nil }
+    let rest = trimmed.dropFirst("#+begin_src".count)
+    guard rest.first?.isWhitespace == true else { return nil }
+    let words = rest.split(whereSeparator: \.isWhitespace)
+    guard words.first?.lowercased() == "choices" else { return nil }
+    return words.dropFirst().joined(separator: " ")
+  }
+
+  /// Whether a choice picked in `messageID` may be sent: it is an assistant
+  /// reply nobody has answered yet and no send is in flight.
+  static func acceptsChoiceAnswer(
+    messageID: UUID,
+    in messages: [MobileRemoteChatMessage],
+    isBusy: Bool
+  ) -> Bool {
+    guard !isBusy,
+          let index = messages.firstIndex(where: { $0.id == messageID }),
+          messages[index].role == "assistant"
+    else { return false }
+    return !messages[messages.index(after: index)...].contains(where: { $0.role == "user" })
   }
 
   struct ImageReference: Equatable {
@@ -3468,6 +3573,18 @@ private enum MobileRemoteMessageMarkup {
     while index < lines.count {
       let line = normalizedBlockDirective(lines[index])
       let directive = line.trimmingCharacters(in: .whitespaces).lowercased()
+      if !isInsideLiteralBlock, let parameters = choicesParameters(in: line),
+         let end = lines[(index + 1)...].firstIndex(where: {
+           normalizedBlockDirective($0).trimmingCharacters(in: .whitespaces).lowercased() == "#+end_src"
+         }) {
+        let block = choices(body: Array(lines[(index + 1)..<end]), parameters: parameters)
+        if !block.options.isEmpty {
+          flushText()
+          blocks.append(.choices(block))
+          index = end + 1
+          continue
+        }
+      }
       if directive.hasPrefix("#+begin_src") || directive.hasPrefix("#+begin_example") {
         isInsideLiteralBlock = true
       }
@@ -3744,7 +3861,7 @@ private enum MobileRemoteMessageMarkup {
     return line.allSatisfy { $0 == "-" }
   }
 
-  static func fileCitation(from url: URL) -> MobileRemoteFileCitation? {
+  fileprivate static func fileCitation(from url: URL) -> MobileRemoteFileCitation? {
     guard url.scheme == "org2-mobile-file",
           let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
     else { return nil }
@@ -3844,9 +3961,100 @@ private struct MobileRemoteRenderedMessageText: View {
           MobileRemoteOrgTable(table: table)
         case .image(let image):
           MobileRemoteInlineImage(reference: image)
+        case .choices(let choices):
+          MobileRemoteChoicesView(choices: choices)
         }
       }
     }
+  }
+}
+
+private struct MobileRemoteChoiceAnswerKey: EnvironmentKey {
+  static var defaultValue: ((String) -> Void)? { nil }
+}
+
+extension EnvironmentValues {
+  /// Sends a choices block's answer from this message; nil when the message
+  /// can no longer be answered, which leaves its options inert.
+  var mobileRemoteChoiceAnswer: ((String) -> Void)? {
+    get { self[MobileRemoteChoiceAnswerKey.self] }
+    set { self[MobileRemoteChoiceAnswerKey.self] = newValue }
+  }
+}
+
+/// A reply's choices block: tapping an option sends it as the next message;
+/// with `:multiple`, options toggle and Send sends the selected ones.
+private struct MobileRemoteChoicesView: View {
+  let choices: MobileRemoteMessageMarkup.Choices
+  @Environment(\.mobileRemoteChoiceAnswer) private var answer
+  @State private var selected: Set<String> = []
+  @State private var chosen: Set<String> = []
+
+  private var isActive: Bool { answer != nil && chosen.isEmpty }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      if !choices.prompt.isEmpty {
+        Text(choices.prompt)
+          .font(.body.weight(.semibold))
+          .fixedSize(horizontal: false, vertical: true)
+      }
+      ForEach(choices.options, id: \.self) { option in
+        Button {
+          pick(option)
+        } label: {
+          HStack(spacing: 8) {
+            if choices.multiple {
+              Image(systemName: selected.contains(option) ? "checkmark.circle.fill" : "circle")
+            }
+            Text(option)
+              .multilineTextAlignment(.leading)
+              .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+          }
+          .padding(.horizontal, 12)
+          .padding(.vertical, 8)
+          .background(
+            isHighlighted(option) ? Color.accentColor.opacity(0.16) : Color.secondary.opacity(0.08),
+            in: RoundedRectangle(cornerRadius: 10)
+          )
+          .overlay {
+            RoundedRectangle(cornerRadius: 10)
+              .stroke(isHighlighted(option) ? Color.accentColor : Color.secondary.opacity(0.25), lineWidth: 1)
+          }
+        }
+        .buttonStyle(.plain)
+        .disabled(!isActive)
+        .accessibilityAddTraits(isHighlighted(option) ? .isSelected : [])
+      }
+      if choices.multiple {
+        Button("Send") {
+          guard let text = choices.answer(selecting: selected) else { return }
+          chosen = selected
+          answer?(text)
+        }
+        .buttonStyle(.borderedProminent)
+        .disabled(!isActive || selected.isEmpty)
+      }
+    }
+    .opacity(answer == nil && chosen.isEmpty ? 0.6 : 1)
+    .accessibilityElement(children: .contain)
+    .accessibilityLabel(choices.prompt.isEmpty ? "Choices" : choices.prompt)
+  }
+
+  private func isHighlighted(_ option: String) -> Bool {
+    chosen.contains(option) || (choices.multiple && selected.contains(option))
+  }
+
+  private func pick(_ option: String) {
+    guard isActive else { return }
+    if choices.multiple {
+      if selected.contains(option) { selected.remove(option) } else { selected.insert(option) }
+      return
+    }
+    guard let text = choices.answer(selecting: [option]) else { return }
+    chosen = [option]
+    answer?(text)
   }
 }
 
