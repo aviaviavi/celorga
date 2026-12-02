@@ -4,22 +4,30 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>OpenOrg</title>
         <item>
-            <title>0.10.2</title>
-            <pubDate>Mon, 23 Nov 2026 16:28:41 -0800</pubDate>
+            <title>0.10.3</title>
+            <pubDate>Tue, 01 Dec 2026 22:02:28 -0800</pubDate>
             <link>https://celorga.io/downloads.html</link>
-            <sparkle:version>0.10.2</sparkle:version>
-            <sparkle:shortVersionString>0.10.2</sparkle:shortVersionString>
+            <sparkle:version>0.10.3</sparkle:version>
+            <sparkle:shortVersionString>0.10.3</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
             <description sparkle:format="markdown"><![CDATA[## Highlights
-- Connect multiple Google accounts and configure a machine-local OAuth client.
-- View slides and inline images in the iOS document reader.
-- Change the chat model and reasoning level while a reply is in progress.
-- Browse wide CSV tables more smoothly.
+
+- Start a chat from the iPhone’s Chat tab with photos, dictation, and agent, model, and reasoning controls. The Capture tab is always one tap away, and the sidebar provides pinned files and entries, daily notes, agenda, and approvals.
+- Reach agents on specific Macs and servers from a paired device or shared room. Chat adds Codex Fast mode, more accurate Claude Code model and reasoning choices, Google Antigravity destinations, and a Gemini API preset.
+- Publish a document or PDF as a revocable public link from a user-owned S3-compatible bucket, including Cloudflare R2 or Amazon S3.
+- Resume a stopped meeting recording into the same meeting and transcript. On Mac, pin individual entries, open links in a new tab, and use Command-E to edit the current document.
+- Refresh chats faster on iPhone by fetching only changed conversations, and reduce background storage work on Mac for large chat histories and corpora.
+
+## Install
+
+Choose the Apple Silicon or Intel image for your Mac. Both macOS images are Developer ID-signed, notarized, and stapled. The iPhone beta is distributed separately through TestFlight.
+
+[Full changelog](https://github.com/aviaviavi/celorga/compare/0.10.2...0.10.3)
 ]]></description>
-            <enclosure url="https://org2.gateway.scarf.sh/downloads/0.10.2/Celorga-Intel.dmg" length="249704508" type="application/octet-stream" sparkle:edSignature="1d93SqgJeqee7+1trvFGCnuyNbfvBtMVL622NeSeN5wXbyEmtu6bxzs+cPmcfv/m9OXHycTT1T8ttkuKkpZfCA=="></enclosure>
+            <enclosure url="https://org2.gateway.scarf.sh/downloads/0.10.3/Celorga-Intel.dmg" length="251036544" type="application/octet-stream" sparkle:edSignature="2bPSu+eZnwbhBbRchgXBsbEeA0cG7YwxySfMDIhB2+TmcGdA4IbnZYzegMYMVOLECzQIY1f88SbdAIme3hCSAA=="></enclosure>
         </item>
     </channel>
 </rss><!-- sparkle-signatures:
-edSignature: Qlq1bQDKT8jqPTG19vohVjQSkzETl4TskYJIMaj+vPW+g5tHWIMagzW0KpKEOf5PkQoZE9NWBQ7VQKcFJgbzAA==
-length: 1437
+edSignature: MWgUoPSagMIau+DDoWWPvMvd+SVocwxNs2Zjd+ziF7VE4ROHhcPQdl4sxr8GmjraVBolL0/8XxTNdJG+9e0xDg==
+length: 2385
 -->
