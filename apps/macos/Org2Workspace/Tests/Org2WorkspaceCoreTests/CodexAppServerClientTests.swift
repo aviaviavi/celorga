@@ -94,6 +94,32 @@ final class CodexAppServerClientTests: XCTestCase {
     XCTAssertEqual(WorkspaceStore.codexTurnServiceTier(setting: "priority", modelTiers: nil), "priority")
   }
 
+  func testSharedRoomOffersCodexSpeedTiersForItsCodexParticipant() {
+    let fast = AIChatServiceTierOption(id: "priority", label: "Fast")
+    let models = [
+      AIChatModelOption(id: "gpt-fast", label: "GPT Fast", isDefault: true, serviceTiers: [fast]),
+      AIChatModelOption(id: "gpt-plain", label: "GPT Plain"),
+    ]
+
+    // The room's selected model decides; with none, the default model does.
+    XCTAssertEqual(
+      WorkspaceStore.aiChatRoomServiceTierOptions(adapter: .codexLocal, selectedModel: nil, models: models),
+      [fast]
+    )
+    XCTAssertEqual(
+      WorkspaceStore.aiChatRoomServiceTierOptions(adapter: .codexRemote, selectedModel: "gpt-fast", models: models),
+      [fast]
+    )
+    XCTAssertTrue(
+      WorkspaceStore.aiChatRoomServiceTierOptions(adapter: .codexLocal, selectedModel: "gpt-plain", models: models)
+        .isEmpty
+    )
+    // Other harnesses have no Codex speed tiers.
+    XCTAssertTrue(
+      WorkspaceStore.aiChatRoomServiceTierOptions(adapter: .openClaw, selectedModel: nil, models: models).isEmpty
+    )
+  }
+
   func testModelOptionDecodesCatalogCachedBeforeServiceTiers() throws {
     let json = #"{"id":"gpt-test","label":"GPT Test","supportsReasoning":false,"reasoningOptions":[],"isDefault":true}"#
     let option = try JSONDecoder().decode(AIChatModelOption.self, from: Data(json.utf8))

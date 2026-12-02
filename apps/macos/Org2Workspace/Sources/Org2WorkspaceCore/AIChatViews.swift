@@ -4076,6 +4076,9 @@ struct AIChatComposerView: View {
     if let reasoning = store.selectedAIChatRoomReasoningLabel(forDestinationID: destinationID) {
       title += " · \(reasoning)"
     }
+    if let tier = store.selectedAIChatRoomServiceTier(forDestinationID: destinationID) {
+      title += " · \(tier.label)"
+    }
     if store.aiChatRoomLoadingDestinationIDs.contains(destinationID),
        store.aiChatDestinationModelOptions[destinationID]?.isEmpty ?? true {
       title += " · Loading…"
@@ -4151,6 +4154,37 @@ struct AIChatComposerView: View {
               HStack {
                 Text(option.label)
                 if store.selectedAIChatRoomReasoningEffort(forDestinationID: destinationID) == option.id {
+                  Image(systemName: "checkmark")
+                }
+              }
+            }
+            .help(option.detail ?? option.label)
+          }
+        }
+      }
+
+      let speedOptions = store.selectedAIChatRoomServiceTierOptions(forDestinationID: destinationID)
+      if !speedOptions.isEmpty {
+        Divider()
+        // Codex Fast mode applies to every Codex turn, as in a single-agent chat.
+        Section("Speed") {
+          Button {
+            store.setCodexServiceTier(nil)
+          } label: {
+            HStack {
+              Text("Standard")
+              if store.selectedAIChatRoomServiceTier(forDestinationID: destinationID) == nil {
+                Image(systemName: "checkmark")
+              }
+            }
+          }
+          ForEach(speedOptions) { option in
+            Button {
+              store.setCodexServiceTier(option.id, label: option.label)
+            } label: {
+              HStack {
+                Text(option.label)
+                if store.selectedAIChatRoomServiceTier(forDestinationID: destinationID)?.id == option.id {
                   Image(systemName: "checkmark")
                 }
               }

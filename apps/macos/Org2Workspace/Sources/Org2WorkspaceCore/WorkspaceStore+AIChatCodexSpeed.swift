@@ -41,14 +41,14 @@ extension WorkspaceStore {
   }
 
   /// Turns a faster tier on, or returns Codex to standard speed with nil.
-  public func setCodexServiceTier(_ tier: String?) {
+  public func setCodexServiceTier(_ tier: String?, label tierLabel: String? = nil) {
     let next = tier.flatMap { value -> String? in
       let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
       return trimmed.isEmpty ? nil : trimmed
     } ?? Self.codexStandardServiceTier
     guard codexServiceTier != next else { return }
     codexServiceTier = next
-    let label = selectedAIChatServiceTierOptions.first(where: { $0.id == next })?.label
+    let label = tierLabel ?? selectedAIChatServiceTierOptions.first(where: { $0.id == next })?.label
     aiChatStatusText = next == Self.codexStandardServiceTier
       ? "Codex will run at standard speed"
       : "Codex will use \(label ?? next) mode"
@@ -61,6 +61,47 @@ extension WorkspaceStore {
     } else if let tier = Self.preferredFastTier(in: selectedAIChatServiceTierOptions) {
       setCodexServiceTier(tier.id)
     }
+  }
+
+  /// Speed tiers a shared room's Codex participant offers for its selected
+  /// (or default) model. The room menu shows them beside model and
+  /// reasoning; the choice is the same Codex-wide Fast mode setting.
+  public func selectedAIChatRoomServiceTierOptions(
+    forDestinationID destinationID: String
+  ) -> [AIChatServiceTierOption] {
+    guard selectedAIChatThread?.isSharedRoom == true,
+          let destination = aiChatDestination(id: destinationID)
+    else { return [] }
+    return Self.aiChatRoomServiceTierOptions(
+      adapter: destination.adapter,
+      selectedModel: selectedAIChatRoomModel(forDestinationID: destinationID),
+      models: aiChatDestinationModelOptions[destinationID] ?? []
+    )
+  }
+
+  nonisolated static func aiChatRoomServiceTierOptions(
+    adapter: AIChatDestinationAdapter,
+    selectedModel: String?,
+    models: [AIChatModelOption]
+  ) -> [AIChatServiceTierOption] {
+    switch adapter {
+    case .codexLocal, .codexRemote, .codexManagedRemote:
+      let option = selectedModel.flatMap { selected in
+        models.first(where: { $0.id == selected })
+      } ?? models.first(where: \.isDefault)
+      return option?.serviceTiers ?? []
+    default:
+      return []
+    }
+  }
+
+  /// The faster tier in effect for a room's Codex participant, if any.
+  public func selectedAIChatRoomServiceTier(
+    forDestinationID destinationID: String
+  ) -> AIChatServiceTierOption? {
+    guard let tier = codexServiceTier else { return nil }
+    return selectedAIChatRoomServiceTierOptions(forDestinationID: destinationID)
+      .first(where: { $0.id == tier })
   }
 
   /// The tier Fast mode turns on: `priority` when offered, else the first.
