@@ -3120,6 +3120,7 @@ public final class WorkspaceStore {
   public var aiChatVoiceTranscriptionProgress = 0.0
   public var aiChatVoiceTranscriptionElapsedText = ""
   public var aiChatVoiceStatusText = "Dictate with local transcription."
+  /// Requests Settings → Encryption; the window clears it after opening Settings.
   public var isOrgCryptConfigurationPresented = false
   /// Plaintext shown in the temporary "View Decrypted" sheet. It lives only
   /// in memory and is dropped when the sheet closes; the file is untouched.

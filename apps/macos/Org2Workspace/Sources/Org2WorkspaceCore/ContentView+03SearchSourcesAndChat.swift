@@ -3156,9 +3156,9 @@ enum AIChatAccessibilityIdentity {
   static let transcriptScrollBridge = "org.openorg.chat.transcript-scroll-bridge"
 }
 
-struct OrgCryptConfigurationSheet: View {
+/// Encryption settings live in the Settings window's Encryption pane.
+public struct OrgCryptSettingsView: View {
   @Environment(WorkspaceStore.self) private var store
-  @Environment(\.dismiss) private var dismiss
   @State private var encryptOnSave = true
   @State private var recipientsText = ""
   @State private var recipientFilesText = ""
@@ -3168,7 +3168,10 @@ struct OrgCryptConfigurationSheet: View {
   @State private var passphrase = ""
   @State private var clearPassphrase = false
 
-  var body: some View {
+  public init() {}
+
+  public var body: some View {
+    ScrollView {
     VStack(alignment: .leading, spacing: 16) {
       VStack(alignment: .leading, spacing: 4) {
         Text("Encryption")
@@ -3288,8 +3291,8 @@ struct OrgCryptConfigurationSheet: View {
 
       HStack {
         Spacer()
-        Button("Cancel") {
-          dismiss()
+        Button("Revert") {
+          loadSavedConfiguration()
         }
         Button("Save") {
           let combinedRecipientFilesText = store.combinedOrgCryptRecipientFilesText(
@@ -3306,25 +3309,31 @@ struct OrgCryptConfigurationSheet: View {
             clearPassphrase: clearPassphrase
           )
           if saved {
-            dismiss()
+            passphrase = ""
+            clearPassphrase = false
           }
         }
         .buttonStyle(.borderedProminent)
       }
     }
     .padding(22)
-    .frame(width: 620)
-    .onAppear {
-      store.refreshOrgCryptManagedRecipientFiles()
-      encryptOnSave = store.orgCryptEncryptOnSave
-      recipientsText = store.orgCryptRecipientsText
-      selectedManagedRecipientFilePaths = store.selectedManagedOrgCryptRecipientFilePaths(in: store.orgCryptRecipientFilesText)
-      recipientFilesText = store.manualOrgCryptRecipientFilesText(from: store.orgCryptRecipientFilesText)
-      useDefaultGpgKey = store.orgCryptUseDefaultGpgKey
-      gpgProgram = store.orgCryptGpgProgram
-      passphrase = ""
-      clearPassphrase = false
+    .frame(maxWidth: .infinity, alignment: .leading)
     }
+    .onAppear {
+      loadSavedConfiguration()
+    }
+  }
+
+  private func loadSavedConfiguration() {
+    store.refreshOrgCryptManagedRecipientFiles()
+    encryptOnSave = store.orgCryptEncryptOnSave
+    recipientsText = store.orgCryptRecipientsText
+    selectedManagedRecipientFilePaths = store.selectedManagedOrgCryptRecipientFilePaths(in: store.orgCryptRecipientFilesText)
+    recipientFilesText = store.manualOrgCryptRecipientFilesText(from: store.orgCryptRecipientFilesText)
+    useDefaultGpgKey = store.orgCryptUseDefaultGpgKey
+    gpgProgram = store.orgCryptGpgProgram
+    passphrase = ""
+    clearPassphrase = false
   }
 
   private func managedRecipientFileBinding(_ path: String) -> Binding<Bool> {

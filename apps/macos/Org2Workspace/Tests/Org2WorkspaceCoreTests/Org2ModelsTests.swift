@@ -5246,6 +5246,24 @@ final class Org2ModelsTests: XCTestCase {
   }
 
   @MainActor
+  func testOrgCryptConfigurationOpensTheEncryptionSettingsPane() throws {
+    let store = try WorkspaceStore(cli: Org2CLI(repoRoot: Org2CLI.defaultRepoRoot()))
+    XCTAssertFalse(store.isOrgCryptConfigurationPresented)
+
+    store.presentOrgCryptConfiguration()
+
+    // The request routes to a Settings pane, not a standalone sheet.
+    XCTAssertTrue(store.isOrgCryptConfigurationPresented)
+    XCTAssertEqual(WorkspaceSettingsNavigation.encryption, "encryption")
+    XCTAssertFalse([
+      WorkspaceSettingsNavigation.workspace,
+      WorkspaceSettingsNavigation.aiChat,
+      WorkspaceSettingsNavigation.sharing,
+      WorkspaceSettingsNavigation.apps,
+    ].contains(WorkspaceSettingsNavigation.encryption))
+  }
+
+  @MainActor
   func testOrgCryptImportsAgentPublicKeysIntoCorpusPublicKeys() throws {
     let root = FileManager.default.temporaryDirectory
       .appendingPathComponent("org2-workspace-public-keys-\(UUID().uuidString)", isDirectory: true)

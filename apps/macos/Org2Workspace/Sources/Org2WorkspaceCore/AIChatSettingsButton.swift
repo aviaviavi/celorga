@@ -7,6 +7,7 @@ public enum WorkspaceSettingsNavigation {
   public static let aiChat = "aiChat"
   public static let sharing = "sharing"
   public static let apps = "apps"
+  public static let encryption = "encryption"
 }
 
 public struct AIChatSettingsButton: View {

@@ -35,6 +35,12 @@ struct WorkspaceSettingsView: View {
           Label("Documents", systemImage: "doc.richtext")
         }
 
+      OrgCryptSettingsView()
+        .tag(WorkspaceSettingsNavigation.encryption)
+        .tabItem {
+          Label("Encryption", systemImage: "lock")
+        }
+
       SharingSettingsView()
         .tag("sharing")
         .tabItem {

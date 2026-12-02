@@ -43,6 +43,8 @@ public struct ContentView: View {
   @Environment(WorkspaceStore.self) private var store
   @AppStorage(WorkspaceFlushSidebarDefaults.widthKey) private var flushSidebarWidth: Double = 0
   @AppStorage(WorkspaceFlushSidebarDefaults.hiddenKey) private var isFlushSidebarHidden = false
+  @AppStorage(WorkspaceSettingsNavigation.selectionKey) private var settingsSelection = WorkspaceSettingsNavigation.workspace
+  @Environment(\.openSettings) private var openSettings
 
   public init() {}
 
@@ -207,9 +209,11 @@ public struct ContentView: View {
         KeyboardShortcutsView()
           .environment(store)
       }
-      .sheet(isPresented: $store.isOrgCryptConfigurationPresented) {
-        OrgCryptConfigurationSheet()
-          .environment(store)
+      .onChange(of: store.isOrgCryptConfigurationPresented) { _, isRequested in
+        guard isRequested else { return }
+        store.isOrgCryptConfigurationPresented = false
+        settingsSelection = WorkspaceSettingsNavigation.encryption
+        openSettings()
       }
       .sheet(item: $store.orgCryptPeek) { peek in
         OrgCryptPeekSheet(peek: peek)
