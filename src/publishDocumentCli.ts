@@ -290,6 +290,7 @@ function prepare(arguments_: PublishDocumentArguments): { publication: PreparedP
   const publication = preparePublishedDocument({
     sourceText,
     sourcePath: file,
+    ...(discoveredConfig ? { corpusRoot: path.dirname(discoveredConfig) } : {}),
     ...(arguments_.line !== undefined ? { line: arguments_.line } : {}),
     ...(arguments_.title ? { title: arguments_.title } : {}),
     allowIndexing: arguments_.allowIndexing,

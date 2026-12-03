@@ -113,6 +113,11 @@ export type PreparedPublishedDocument = {
 export type PreparePublishedDocumentOptions = {
   sourceText: string;
   sourcePath?: string;
+  /**
+   * Corpus root used as a fallback base for relative image links that do not
+   * resolve next to the source file, so corpus-relative links publish too.
+   */
+  corpusRoot?: string;
   title?: string;
   line?: number;
   allowIndexing?: boolean;
@@ -222,6 +227,7 @@ type EmbeddedAsset = PublishedAsset & {
 
 type SanitizationContext = {
   sourceDirectory?: string;
+  corpusRoot?: string;
   abbreviations: LinkAbbreviationMap;
   assetsByPath: Map<string, EmbeddedAsset>;
   redactions: PublicationRedactions;
@@ -346,7 +352,16 @@ function imageDisplayName(target: string): string {
   }
 }
 
-function localPathForTarget(target: string, sourceDirectory: string | undefined): string | null {
+function isInsideDirectory(candidate: string, directory: string): boolean {
+  const relative = path.relative(directory, candidate);
+  return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
+}
+
+function localPathForTarget(
+  target: string,
+  sourceDirectory: string | undefined,
+  corpusRoot?: string,
+): string | null {
   const targetPath = pathPartFromTarget(target);
   if (!targetPath || /^https?:/i.test(targetPath)) return null;
   if (/^[a-z][a-z0-9+.-]*:/i.test(targetPath) && !/^file:/i.test(targetPath)) return null;
@@ -368,14 +383,22 @@ function localPathForTarget(target: string, sourceDirectory: string | undefined)
   }
   if (!filePath || filePath.includes("\0")) return null;
   if (path.isAbsolute(filePath)) return path.normalize(filePath);
-  if (!sourceDirectory) return null;
-  return path.resolve(sourceDirectory, filePath);
+  const sourceRelative = sourceDirectory ? path.resolve(sourceDirectory, filePath) : null;
+  if (sourceRelative && fs.existsSync(sourceRelative)) return sourceRelative;
+  // Corpus convention writes file links relative to the corpus root. Fall back
+  // to that base, but never let the fallback escape the corpus.
+  if (corpusRoot) {
+    const root = path.resolve(corpusRoot);
+    const corpusRelative = path.resolve(root, filePath);
+    if (isInsideDirectory(corpusRelative, root) && fs.existsSync(corpusRelative)) return corpusRelative;
+  }
+  return sourceRelative;
 }
 
 function embedLocalImage(target: string, context: SanitizationContext): EmbeddedAsset | null {
   const mediaType = imageMimeTypeForTarget(target);
   if (!mediaType) return null;
-  const resolvedPath = localPathForTarget(target, context.sourceDirectory);
+  const resolvedPath = localPathForTarget(target, context.sourceDirectory, context.corpusRoot);
   const displayName = imageDisplayName(target);
   if (!resolvedPath) {
     redact(context, "localFiles");
@@ -801,6 +824,7 @@ export function preparePublishedDocument(options: PreparePublishedDocumentOption
   ]);
   const context: SanitizationContext = {
     sourceDirectory: options.sourcePath ? path.dirname(path.resolve(options.sourcePath)) : undefined,
+    ...(options.corpusRoot ? { corpusRoot: path.resolve(options.corpusRoot) } : {}),
     abbreviations,
     assetsByPath: new Map(),
     redactions: emptyRedactions(),

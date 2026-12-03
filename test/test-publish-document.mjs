@@ -577,6 +577,31 @@ The evidence is reproducible.
   assert.equal(pdfResult.destination, "google-drive-pdf");
   assert.match(pdfResult.webViewLink, /drive\.google\.com\/file/);
   assert.ok(Buffer.from(pdfCalls[0].init.body).indexOf(pdfBytes) > 0);
+
+  // Corpus convention writes file links relative to the corpus root. A note in
+  // a nested directory must still embed those images, and the corpus-root
+  // fallback must not reach files outside the corpus.
+  const corpusRoot = path.join(fixtureRoot, "corpus");
+  const nestedDir = path.join(corpusRoot, "views", "briefs");
+  fs.mkdirSync(path.join(nestedDir, "diagrams"), { recursive: true });
+  fs.writeFileSync(path.join(corpusRoot, "celorga.json"), "{}\n");
+  const pixel = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
+  fs.writeFileSync(path.join(nestedDir, "diagrams", "flow.png"), pixel);
+  fs.writeFileSync(path.join(fixtureRoot, "outside.png"), pixel);
+  const nestedSource = path.join(nestedDir, "brief.org");
+  fs.writeFileSync(nestedSource, `#+TITLE: Nested Brief
+
+[[file:views/briefs/diagrams/flow.png][Corpus-relative diagram]]
+
+[[file:../outside.png][Outside the corpus]]
+`);
+  const nested = runCliFor(nestedSource, ["--to", "web", "--out-dir", path.join(fixtureRoot, "nested-out"), "--format", "json"]);
+  assert.equal(nested.status, 0, nested.stderr || nested.stdout);
+  const nestedPayload = JSON.parse(nested.stdout);
+  assert.deepEqual(nestedPayload.artifact.assets.map((asset) => asset.name), ["flow.png"]);
+  const nestedWarnings = nestedPayload.disclosure.warnings.join("\n");
+  assert.doesNotMatch(nestedWarnings, /flow\.png/);
+  assert.match(nestedWarnings, /outside\.png/);
 } finally {
   fs.rmSync(fixtureRoot, { recursive: true, force: true });
 }
