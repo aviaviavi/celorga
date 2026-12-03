@@ -2283,9 +2283,20 @@ extension WorkspaceStore {
   }
 
   public func steerQueuedAIChatMessage(_ messageID: UUID) async {
-    guard let threadID = aiChatThreadID(containing: messageID),
-          canSteerQueuedAIChatMessage(messageID),
-          var pendingIDs = aiChatPendingUserMessageIDsByThreadID[threadID],
+    guard let threadID = aiChatThreadID(containing: messageID) else { return }
+    guard canSteerQueuedAIChatMessage(messageID) else {
+      // The transcript can still show Steer Now after the running turn
+      // stopped taking guidance. Say what happens instead of doing nothing.
+      if selectedAIChatThreadID == threadID, isAIChatMessageQueued(messageID) {
+        let destinationID = aiChatMessages(for: threadID)
+          .first(where: { $0.id == messageID })?.targetDestinationID
+          ?? aiChatThread(withID: threadID)?.destinationID
+          ?? selectedAIChatDestination.id
+        aiChatStatusText = "\(aiChatDestinationTitle(destinationID)) is finishing this turn and can't take guidance now; this message is sent next"
+      }
+      return
+    }
+    guard var pendingIDs = aiChatPendingUserMessageIDsByThreadID[threadID],
           let pendingIndex = pendingIDs.firstIndex(of: messageID)
     else { return }
 

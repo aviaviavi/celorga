@@ -228,9 +228,11 @@ final class ClaudeCodeSteeringTests: XCTestCase {
     while await !client.canSteer(openOrgThreadID: threadID), Date() < deadline {
       try await Task.sleep(for: .milliseconds(20))
     }
+    XCTAssertTrue(client.acceptsGuidance(openOrgThreadID: threadID))
     try await client.steer(openOrgThreadID: threadID, message: "Use a shorter title")
     let result = try await turn
 
+    XCTAssertFalse(client.acceptsGuidance(openOrgThreadID: threadID))
     XCTAssertEqual(result.sessionID, "steer-session")
     XCTAssertEqual(result.reply, "Working on it\n\nUsed the shorter title")
     let lines = try String(contentsOf: inputLog, encoding: .utf8)
@@ -290,6 +292,67 @@ final class ClaudeCodeSteeringTests: XCTestCase {
     try await client.steer(openOrgThreadID: threadID, message: "Mention the date")
     let result = try await turn
     XCTAssertEqual(result.reply, "Done, with your guidance")
+  }
+}
+
+final class ClaudeCodeLingeringTurnTests: XCTestCase {
+  private func runLingeringTurn(script body: String) async throws -> (ClaudeCodeTurnResult, Duration, Bool) {
+    let root = FileManager.default.temporaryDirectory
+      .appendingPathComponent("celorga-claude-linger-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let executable = root.appendingPathComponent("claude")
+    try ("#!/bin/sh\n" + body).write(to: executable, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
+    let threadID = UUID()
+    let client = ClaudeCodeClient(
+      executableURL: executable,
+      environment: ["PATH": "/usr/bin:/bin", "HOME": root.path],
+      lingeringExitGrace: .milliseconds(300)
+    ) { _, _ in }
+    let started = ContinuousClock.now
+    let result = try await client.runTurn(
+      openOrgThreadID: threadID,
+      existingSessionID: nil,
+      message: "Give me a preview link",
+      systemPrompt: "Celorga context",
+      attachments: [],
+      cwd: root,
+      model: nil,
+      sandboxAccess: .readOnly
+    )
+    return (result, ContinuousClock.now - started, client.acceptsGuidance(openOrgThreadID: threadID))
+  }
+
+  /// Claude Code that keeps running after answering (for example while a
+  /// preview server it started stays up) used to leave the chat "working"
+  /// forever, so new messages queued and Steer Now bounced them back.
+  func testTurnEndsWithItsAnswerWhenClaudeCodeLingersAfterAnswering() async throws {
+    let (result, elapsed, acceptsGuidance) = try await runLingeringTurn(script: """
+    IFS= read -r first
+    printf '%s\\n' '{"type":"system","subtype":"init","session_id":"linger-session"}'
+    printf '%s\\n' '{"type":"result","subtype":"success","is_error":false,"session_id":"linger-session","result":"Preview: http://localhost:4000"}'
+    cat > /dev/null
+    sleep 8
+    """)
+    XCTAssertEqual(result.sessionID, "linger-session")
+    XCTAssertEqual(result.reply, "Preview: http://localhost:4000")
+    XCTAssertLessThan(elapsed, .seconds(6))
+    XCTAssertFalse(acceptsGuidance)
+  }
+
+  /// A background process that inherits Claude Code's output keeps the pipe
+  /// open after Claude Code exits; the turn must not wait for it.
+  func testTurnEndsWhenABackgroundChildKeepsTheOutputOpen() async throws {
+    let (result, elapsed, _) = try await runLingeringTurn(script: """
+    IFS= read -r first
+    printf '%s\\n' '{"type":"system","subtype":"init","session_id":"child-session"}'
+    printf '%s\\n' '{"type":"result","subtype":"success","is_error":false,"session_id":"child-session","result":"Server started"}'
+    sleep 8 &
+    cat > /dev/null
+    """)
+    XCTAssertEqual(result.reply, "Server started")
+    XCTAssertLessThan(elapsed, .seconds(6))
   }
 }
 

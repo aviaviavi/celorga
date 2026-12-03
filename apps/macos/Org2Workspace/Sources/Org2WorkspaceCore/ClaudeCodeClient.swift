@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 public enum ClaudeCodeError: LocalizedError, Sendable {
   case executableNotFound
@@ -183,6 +184,20 @@ public actor ClaudeCodeClient {
   /// unanswered and Claude Code is silent. Closing stdin never cancels work:
   /// Claude Code finishes what it already received, then exits.
   private let pendingGuidanceIdleTimeout: Duration
+  /// How long Claude Code may keep running after it answered every message
+  /// and its input closed. Past that it is waiting on something it started
+  /// (for example a background server) rather than on this turn, so the turn
+  /// ends with the answer it already gave instead of hanging indefinitely.
+  private let lingeringExitGrace: Duration
+  /// The stream decoded so far for each turn, keyed by input token, so a
+  /// turn whose output pipe stays open can still finish with its answer.
+  private var latestResults: [UUID: ClaudeCodeStreamResult] = [:]
+  private var finishedOutputTokens: Set<UUID> = []
+  /// Turns ended after answering because Claude Code lingered.
+  private var settledTurnTokens: Set<UUID> = []
+  /// Chats whose running turn can take guidance now, readable without an
+  /// actor hop so the chat can hide Steer Now once guidance cannot land.
+  private nonisolated let guidanceThreadIDs = OSAllocatedUnfairLock<Set<UUID>>(initialState: [])
 
   private struct ActiveInput {
     let token: UUID
@@ -196,11 +211,13 @@ public actor ClaudeCodeClient {
     executableURL: URL? = ClaudeCodeClient.resolveExecutableURL(),
     environment: [String: String] = ProcessInfo.processInfo.environment,
     pendingGuidanceIdleTimeout: Duration = .seconds(30),
+    lingeringExitGrace: Duration = .seconds(10),
     eventHandler: @escaping EventHandler
   ) {
     self.executableURL = executableURL
     self.environment = environment
     self.pendingGuidanceIdleTimeout = pendingGuidanceIdleTimeout
+    self.lingeringExitGrace = lingeringExitGrace
     self.eventHandler = eventHandler
   }
 
@@ -614,20 +631,28 @@ public actor ClaudeCodeClient {
       token: inputToken,
       handle: standardInput.fileHandleForWriting
     )
+    guidanceThreadIDs.withLock { _ = $0.insert(openOrgThreadID) }
+    defer {
+      latestResults.removeValue(forKey: inputToken)
+      finishedOutputTokens.remove(inputToken)
+      settledTurnTokens.remove(inputToken)
+    }
 
     let handler = eventHandler
     let outputHandle = standardOutput.fileHandleForReading
     let errorHandle = standardError.fileHandleForReading
     let outputTask = Task.detached(priority: .userInitiated) {
-      try await Self.consumeOutput(
+      defer { Task { await self.noteOutputFinished(token: inputToken) } }
+      return try await Self.consumeOutput(
         outputHandle,
         openOrgThreadID: openOrgThreadID,
         eventHandler: handler,
-        onLine: { isResult in
+        onLine: { isResult, result in
           await self.noteOutput(
             openOrgThreadID: openOrgThreadID,
             token: inputToken,
-            isResult: isResult
+            isResult: isResult,
+            result: result
           )
         }
       )
@@ -641,21 +666,29 @@ public actor ClaudeCodeClient {
       Task { await self.interrupt(openOrgThreadID: openOrgThreadID) }
     }
     closeInput(openOrgThreadID: openOrgThreadID, token: inputToken)
+    let settled = settledTurnTokens.contains(inputToken)
     let decoded: ClaudeCodeStreamResult
     do {
-      decoded = try await outputTask.value
+      if let output = try await outputAfterExit(outputTask, token: inputToken) {
+        decoded = output
+      } else {
+        // Something Claude Code started still holds its output open. The
+        // process has exited, so use everything it reported.
+        decoded = latestResults[inputToken] ?? ClaudeCodeStreamResult()
+      }
     } catch {
       activeProcesses.removeValue(forKey: openOrgThreadID)
       throw ClaudeCodeError.invalidResponse(error.localizedDescription)
     }
-    let stderr = (try? await errorTask.value)?
-      .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    let stderr = settled || !finishedOutputTokens.contains(inputToken)
+      ? ""
+      : (try? await errorTask.value)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     activeProcesses.removeValue(forKey: openOrgThreadID)
 
-    if Task.isCancelled || process.terminationReason == .uncaughtSignal {
+    if Task.isCancelled || (!settled && process.terminationReason == .uncaughtSignal) {
       throw ClaudeCodeError.interrupted
     }
-    guard status == 0, decoded.succeeded else {
+    guard settled || status == 0, decoded.succeeded else {
       throw decoded.failure(stderr: stderr, status: status)
     }
     guard let sessionID = decoded.sessionID, !sessionID.isEmpty else {
@@ -701,7 +734,31 @@ public actor ClaudeCodeClient {
     activeInputs[openOrgThreadID] = input
   }
 
-  private func noteOutput(openOrgThreadID: UUID, token: UUID, isResult: Bool) {
+  /// The decoded output once the reader reaches end of file, or nil when the
+  /// pipe stays open past the grace period after the process exited.
+  private func outputAfterExit(
+    _ outputTask: Task<ClaudeCodeStreamResult, Error>,
+    token: UUID
+  ) async throws -> ClaudeCodeStreamResult? {
+    let deadline = ContinuousClock.now.advanced(by: lingeringExitGrace)
+    while !finishedOutputTokens.contains(token) {
+      guard ContinuousClock.now < deadline else { return nil }
+      try? await Task.sleep(for: .milliseconds(50))
+    }
+    return try await outputTask.value
+  }
+
+  private func noteOutputFinished(token: UUID) {
+    finishedOutputTokens.insert(token)
+  }
+
+  private func noteOutput(
+    openOrgThreadID: UUID,
+    token: UUID,
+    isResult: Bool,
+    result: ClaudeCodeStreamResult
+  ) {
+    latestResults[token] = result
     guard var input = activeInputs[openOrgThreadID], input.token == token else { return }
     input.lastOutputAt = .now
     if isResult {
@@ -712,6 +769,7 @@ public actor ClaudeCodeClient {
     if input.unansweredMessages <= 0 {
       // Every message has its answer: end the input so Claude Code exits.
       closeInput(openOrgThreadID: openOrgThreadID, token: token)
+      scheduleLingeringExitSettlement(openOrgThreadID: openOrgThreadID, token: token)
     } else {
       scheduleIdleInputClose(openOrgThreadID: openOrgThreadID, token: token)
     }
@@ -733,10 +791,39 @@ public actor ClaudeCodeClient {
     }
   }
 
+  /// Claude Code answered every message and its input is closed, so it
+  /// should exit. If it is still running after the grace period, it is
+  /// waiting on work it started in the background; end it so the turn
+  /// finishes with its answer and the chat can take the next message.
+  private func scheduleLingeringExitSettlement(openOrgThreadID: UUID, token: UUID) {
+    let grace = lingeringExitGrace
+    Task {
+      try? await Task.sleep(for: grace)
+      self.settleLingeringTurn(openOrgThreadID: openOrgThreadID, token: token)
+    }
+  }
+
+  private func settleLingeringTurn(openOrgThreadID: UUID, token: UUID) {
+    guard activeInputs[openOrgThreadID] == nil,
+          let process = activeProcesses[openOrgThreadID],
+          process.isRunning,
+          (latestResults[token]?.resultCount ?? 0) > 0
+    else { return }
+    settledTurnTokens.insert(token)
+    process.terminate()
+  }
+
   private func closeInput(openOrgThreadID: UUID, token: UUID) {
     guard let input = activeInputs[openOrgThreadID], input.token == token else { return }
     activeInputs.removeValue(forKey: openOrgThreadID)
+    guidanceThreadIDs.withLock { _ = $0.remove(openOrgThreadID) }
     try? input.handle.close()
+  }
+
+  /// Whether guidance written now reaches the running turn in this chat.
+  /// Unlike `canSteer`, this needs no actor hop.
+  public nonisolated func acceptsGuidance(openOrgThreadID: UUID) -> Bool {
+    guidanceThreadIDs.withLock { $0.contains(openOrgThreadID) }
   }
 
   public func interrupt(openOrgThreadID: UUID) {
@@ -749,6 +836,7 @@ public actor ClaudeCodeClient {
       try? input.handle.close()
     }
     activeInputs.removeAll()
+    guidanceThreadIDs.withLock { $0.removeAll() }
     for process in activeProcesses.values where process.isRunning {
       process.terminate()
     }
@@ -759,7 +847,7 @@ public actor ClaudeCodeClient {
     _ handle: FileHandle,
     openOrgThreadID: UUID,
     eventHandler: @escaping EventHandler,
-    onLine: @escaping @Sendable (_ isResult: Bool) async -> Void
+    onLine: @escaping @Sendable (_ isResult: Bool, _ result: ClaudeCodeStreamResult) async -> Void
   ) async throws -> ClaudeCodeStreamResult {
     var decoder = ClaudeCodeStreamDecoder()
     var buffer = Data()
@@ -773,7 +861,7 @@ public actor ClaudeCodeClient {
         await decoder.consume(line) { event in
           await eventHandler(openOrgThreadID, event)
         }
-        await onLine(decoder.result.resultCount > resultsBefore)
+        await onLine(decoder.result.resultCount > resultsBefore, decoder.result)
       }
     }
     if !buffer.isEmpty {

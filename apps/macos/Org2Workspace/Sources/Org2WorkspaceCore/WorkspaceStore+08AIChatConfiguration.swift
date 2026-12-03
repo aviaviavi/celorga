@@ -3017,7 +3017,10 @@ extension WorkspaceStore {
       return openClawGatewayClientsByThreadID[threadID] != nil
         && aiChatActiveRunIDByThreadID[threadID] != nil
     case .claude:
-      return claudeCodeClient != nil
+      // The turn must still read its input: once Claude Code has answered
+      // and its input closed, guidance cannot land and would bounce back to
+      // the queue, so Steer Now must not be offered.
+      return claudeCodeClient?.acceptsGuidance(openOrgThreadID: threadID) == true
         && aiChatActiveRunIDByThreadID[threadID] != nil
     case .pi, .antigravity:
       return false
