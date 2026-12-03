@@ -26,10 +26,29 @@ if (process.platform === "darwin") {
     const executable = join(directory, "transcript-regression");
     copyFileSync(resolve("apps/ios/Org2Mobile/Org2Mobile/Org2MobileDocument.js"), join(directory, "Org2MobileDocument.js"));
     const views = readFileSync(resolve("apps/ios/Org2Mobile/Org2Mobile/MobileRemoteViews.swift"), "utf8");
-    const citation = views.slice(views.indexOf("private struct MobileRemoteFileCitation:"), views.indexOf("struct CorpusFileBrowserView:"));
-    const markup = views.slice(views.indexOf("private enum MobileRemoteMessageMarkup"), views.indexOf("private struct MobileRemoteRenderedMessageText:"));
+    // Slice declarations by name, whatever their access level, and fail loudly
+    // when a marker moves instead of compiling a truncated or misplaced slice.
+    const declarations = (source, name, start, end) => {
+      const startMatch = start.exec(source);
+      const endMatch = end.exec(source);
+      assert.ok(startMatch && endMatch && startMatch.index < endMatch.index,
+        `${name} no longer declares ${start} before ${end}`);
+      return source.slice(startMatch.index, endMatch.index);
+    };
+    const citation = declarations(views, "MobileRemoteViews.swift",
+      /^(?:private |fileprivate )?struct MobileRemoteFileCitation:/m,
+      /^(?:private |fileprivate )?struct CorpusFileBrowserView:/m);
+    const markup = declarations(views, "MobileRemoteViews.swift",
+      /^(?:private |fileprivate )?enum MobileRemoteMessageMarkup\b/m,
+      /^(?:private |fileprivate )?struct MobileRemoteRenderedMessageText:/m);
+    // The choices policy reads chat messages; the rest of the models file needs app types.
+    const chatMessage = declarations(
+      readFileSync(resolve("apps/ios/Org2Mobile/Org2Mobile/MobileRemoteModels.swift"), "utf8"),
+      "MobileRemoteModels.swift",
+      /^struct MobileRemoteChatMessage:/m,
+      /^struct MobileRemoteActivity:/m);
     const markupTest = join(directory, "markup.swift");
-    writeFileSync(markupTest, "import Foundation\nimport SwiftUI\n" + citation + markup + readFileSync(resolve("test/ios-link-markup-regression.swift"), "utf8"));
+    writeFileSync(markupTest, "import Foundation\nimport SwiftUI\n" + chatMessage + citation + markup + readFileSync(resolve("test/ios-link-markup-regression.swift"), "utf8"));
     for (const [command, args] of [
       ["xcrun", ["swiftc", "-parse-as-library", "-swift-version", "6", "-O",
         resolve("apps/ios/Org2Mobile/Org2Mobile/MobileCorpusSearch.swift"), markupTest, "-o", executable]],
