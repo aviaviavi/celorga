@@ -918,6 +918,48 @@ extension WorkspaceStore {
     openWebPage(url)
   }
 
+  /// Whether a browser page is open, shown or hidden, so the detail pane
+  /// offers the Show/Hide Browser toggle.
+  public var hasBrowserPage: Bool {
+    presentedWebPageURL != nil || hiddenWebPageURL != nil
+  }
+
+  /// Hides the browser layer and reveals the document underneath, keeping
+  /// the page so Show Browser can reopen it. With nothing underneath, the
+  /// detail pane closes.
+  public func hideWebPage() {
+    guard presentedWebPageURL != nil else { return }
+    presentedWebPageURL = nil
+    browser.dismissFind()
+    if hasWorkspaceDetailContent {
+      if isWorkspaceDetailPaneClosed { isWorkspaceDetailPaneClosed = false }
+      statusText = "Browser hidden"
+    } else {
+      closeDetailPane()
+    }
+  }
+
+  /// Reopens the most recently hidden browser page over the current document.
+  public func showHiddenWebPage() {
+    guard presentedWebPageURL == nil, let url = hiddenWebPageURL else { return }
+    presentWebPage(url, surface: nil, recordsHistory: false)
+  }
+
+  /// Toggles the browser layer without touching the document underneath.
+  public func toggleWebPage() {
+    if presentedWebPageURL != nil {
+      hideWebPage()
+    } else {
+      showHiddenWebPage()
+    }
+  }
+
+  /// Closes the browser page and returns to the document underneath.
+  public func closeWebPage() {
+    hideWebPage()
+    hiddenWebPageURL = nil
+  }
+
   /// Routes web links into this workspace's detail pane.
   var openWorkspaceWebLinkAction: OpenWorkspaceWebLinkAction {
     OpenWorkspaceWebLinkAction { [weak self] url, inNewTab in

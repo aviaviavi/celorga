@@ -2606,8 +2606,25 @@ public final class WorkspaceStore {
   public var selectedAgentRunID: AgentRunItem.ID?
   public var selectedAgentRunIDsForAIContext: Set<AgentRunItem.ID> = []
   public internal(set) var presentedAgentRunID: AgentRunItem.ID?
-  /// A web page opened from a link, shown in the detail pane like a document.
-  public internal(set) var presentedWebPageURL: URL?
+  /// A web page opened from a link, shown in the detail pane as a browser
+  /// layer over the document underneath. Hiding the browser (setting this to
+  /// nil) reveals that document and remembers the page in `hiddenWebPageURL`
+  /// so the browser can be shown again.
+  public internal(set) var presentedWebPageURL: URL? {
+    didSet {
+      if presentedWebPageURL != nil {
+        hiddenWebPageURL = nil
+      } else if let oldValue {
+        if let current = browser.currentURL, current.absoluteString != "about:blank" {
+          hiddenWebPageURL = current
+        } else {
+          hiddenWebPageURL = oldValue
+        }
+      }
+    }
+  }
+  /// The browser page most recently hidden, which Show Browser reopens.
+  public internal(set) var hiddenWebPageURL: URL?
   public internal(set) var isLoadingAgentRuns = false
   public internal(set) var isRefreshingWorkspace = false
   public internal(set) var mutatingAgentRunIDs: Set<AgentRunItem.ID> = []

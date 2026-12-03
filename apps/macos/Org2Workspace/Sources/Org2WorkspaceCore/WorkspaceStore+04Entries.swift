@@ -546,7 +546,7 @@ extension WorkspaceStore {
     presentWebPage(url, surface: nil, recordsHistory: true)
   }
 
-  private func presentWebPage(
+  func presentWebPage(
     _ url: URL,
     surface: WorkspaceSurface?,
     recordsHistory: Bool
@@ -563,7 +563,10 @@ extension WorkspaceStore {
        hasWorkspaceDetailContent || selectedSurface != nextSurface {
       recordCurrentNavigationDestination()
     }
-    clearDetailForNavigation()
+    // The browser is a layer over the detail pane: keep the document
+    // underneath so hiding the browser returns to it.
+    persistLiveFileEditorDraftBeforeNavigation()
+    if presentedAgentRunID != nil { presentedAgentRunID = nil }
     if selectedSurface != nextSurface { selectedSurface = nextSurface }
     presentedWebPageURL = url
     browser.load(url)
@@ -894,6 +897,16 @@ extension WorkspaceStore {
         recordsHistory: false
       )
     } else if let webPageURL = snapshot.webPageURL {
+      if let location = snapshot.location {
+        activateDetailLocation(
+          location,
+          mode: snapshot.selectedEntrySourceMode,
+          surface: snapshot.selectedSurface,
+          recordsHistory: false
+        )
+      } else {
+        clearDetailForNavigation()
+      }
       presentWebPage(webPageURL, surface: snapshot.selectedSurface, recordsHistory: false)
     } else if let missingDailyNote = snapshot.missingDailyNote,
               let corpusRoot {

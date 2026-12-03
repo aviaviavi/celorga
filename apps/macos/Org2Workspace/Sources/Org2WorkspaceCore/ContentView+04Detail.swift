@@ -3058,7 +3058,21 @@ struct DetailPaneControlGroup: View {
   @Environment(WorkspaceStore.self) private var store
 
   var body: some View {
+    let showsBrowser = store.presentedWebPageURL != nil
     HStack(spacing: 6) {
+      if store.hasBrowserPage {
+        Button {
+          store.toggleWebPage()
+        } label: {
+          Label(showsBrowser ? "Hide Browser" : "Show Browser", systemImage: "globe")
+        }
+        .labelStyle(.iconOnly)
+        .foregroundStyle(showsBrowser ? Color.accentColor : WorkspaceDesign.secondaryText)
+        .help(showsBrowser
+          ? "Hide the browser and return to the document underneath"
+          : "Show the browser over this document")
+      }
+
       Button {
         store.toggleDetailPaneExpansion()
       } label: {
@@ -3073,12 +3087,16 @@ struct DetailPaneControlGroup: View {
       .help(store.isWorkspaceSurfacePaneClosed ? "Restore document pane" : "Expand document pane")
 
       Button {
-        store.closeDetailPane()
+        if showsBrowser {
+          store.closeWebPage()
+        } else {
+          store.closeDetailPane()
+        }
       } label: {
-        Label("Close Document", systemImage: "xmark")
+        Label(showsBrowser ? "Close Browser" : "Close Document", systemImage: "xmark")
       }
       .labelStyle(.iconOnly)
-      .help("Close document pane")
+      .help(showsBrowser ? "Close the browser and return to the document underneath" : "Close document pane")
     }
     .controlSize(.small)
     .buttonStyle(WorkspaceActionButtonStyle())

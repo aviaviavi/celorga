@@ -114,7 +114,7 @@ final class WorkspaceBrowserTests: XCTestCase {
 
     store.openWebPage(page)
     XCTAssertEqual(store.presentedWebPageURL, page)
-    XCTAssertNil(store.selectedLocation, "the web page replaces the document in the detail pane")
+    XCTAssertEqual(store.selectedLocation?.file, file, "the browser layers over the document instead of replacing it")
     XCTAssertTrue(store.hasWorkspaceDetailContent)
     XCTAssertEqual(store.selectedSurface, .aiChat, "opening a link keeps the current surface")
     guard case .load(let requested) = store.browser.pendingRequest?.action else { return XCTFail("expected a load") }
@@ -126,7 +126,7 @@ final class WorkspaceBrowserTests: XCTestCase {
 
     store.navigateForward()
     XCTAssertEqual(store.presentedWebPageURL, page)
-    XCTAssertNil(store.selectedLocation)
+    XCTAssertEqual(store.selectedLocation?.file, file)
 
     store.openChatFileReference(AIChatFileReference(path: file, line: nil))
     XCTAssertNil(store.presentedWebPageURL, "opening a document clears the web page")
@@ -136,6 +136,60 @@ final class WorkspaceBrowserTests: XCTestCase {
     store.openWebPageInNewTab(page)
     XCTAssertEqual(store.workspaceTabs.count, tabCount + 1)
     XCTAssertEqual(store.presentedWebPageURL, page)
+  }
+
+  @MainActor
+  func testBrowserHidesAndShowsOverTheDocumentUnderneath() throws {
+    let suiteName = "org2-web-page-toggle-\(UUID().uuidString)"
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+    let store = WorkspaceStore(defaults: defaults, legacyDefaultsDomains: [])
+    let file = root.appendingPathComponent("layer.org").path
+    try Data("* Layer\nSee https://example.com/docs\n".utf8).write(to: URL(fileURLWithPath: file))
+    store.openChatFileReference(AIChatFileReference(path: file, line: nil))
+    XCTAssertEqual(store.selectedLocation?.file, file)
+    XCTAssertFalse(store.hasBrowserPage)
+
+    let page = try XCTUnwrap(URL(string: "https://example.com/docs"))
+    store.openWebPage(page)
+    XCTAssertEqual(store.presentedWebPageURL, page)
+    XCTAssertTrue(store.hasBrowserPage)
+
+    // Hiding the browser reveals the same document and keeps the page.
+    store.toggleWebPage()
+    XCTAssertNil(store.presentedWebPageURL)
+    XCTAssertEqual(store.hiddenWebPageURL, page)
+    XCTAssertEqual(store.selectedLocation?.file, file)
+    XCTAssertFalse(store.isWorkspaceDetailPaneClosed)
+    XCTAssertTrue(store.hasBrowserPage)
+
+    // Showing it again layers the page back over the document.
+    store.toggleWebPage()
+    XCTAssertEqual(store.presentedWebPageURL, page)
+    XCTAssertNil(store.hiddenWebPageURL)
+    XCTAssertEqual(store.selectedLocation?.file, file)
+
+    // Opening a document hides the browser but keeps it available.
+    store.openChatFileReference(AIChatFileReference(path: file, line: nil))
+    XCTAssertNil(store.presentedWebPageURL)
+    XCTAssertEqual(store.hiddenWebPageURL, page)
+    store.showHiddenWebPage()
+    XCTAssertEqual(store.presentedWebPageURL, page)
+
+    // Closing the browser returns to the document and forgets the page.
+    store.closeWebPage()
+    XCTAssertNil(store.presentedWebPageURL)
+    XCTAssertNil(store.hiddenWebPageURL)
+    XCTAssertFalse(store.hasBrowserPage)
+    XCTAssertEqual(store.selectedLocation?.file, file)
+    XCTAssertFalse(store.isWorkspaceDetailPaneClosed)
+
+    // With no document underneath, hiding the browser closes the pane.
+    let bare = WorkspaceStore(defaults: defaults, legacyDefaultsDomains: [])
+    bare.openWebPage(page)
+    bare.hideWebPage()
+    XCTAssertTrue(bare.isWorkspaceDetailPaneClosed)
+    XCTAssertEqual(bare.hiddenWebPageURL, page)
   }
 
   @MainActor
