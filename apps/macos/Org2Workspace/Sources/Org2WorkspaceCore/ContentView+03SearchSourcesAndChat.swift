@@ -3691,37 +3691,70 @@ struct NodeEntityTypeMenu: View {
 }
 
 struct GoogleDrivePublicationMenu: View {
+  @Environment(WorkspaceStore.self) private var store
   let publications: [GoogleDrivePublicationBinding]
 
   var body: some View {
-    Menu {
-      ForEach(publications) { publication in
-        Menu {
-          Button("Open") {
-            NSWorkspace.shared.open(publication.url)
+    HStack(spacing: 4) {
+      Menu {
+        ForEach(publications) { publication in
+          Menu {
+            Button("Open") {
+              NSWorkspace.shared.open(publication.url)
+            }
+            Button("Copy Link") {
+              NSPasteboard.general.clearContents()
+              NSPasteboard.general.setString(publication.url.absoluteString, forType: .string)
+            }
+            Divider()
+            Button("Update Published \(publication.format.title)") {
+              Task { await store.updateGoogleDrivePublication(publication) }
+            }
+            .disabled(isUpdating)
+          } label: {
+            Label(
+              "\(publication.format.title) · \(publication.scopeLabel)",
+              systemImage: publication.format.systemImage
+            )
           }
-          Button("Copy Link") {
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(publication.url.absoluteString, forType: .string)
-          }
-        } label: {
-          Label(
-            "\(publication.format.title) · \(publication.scopeLabel)",
-            systemImage: publication.format.systemImage
-          )
         }
+      } label: {
+        Label("Google Drive", systemImage: "link.circle.fill")
+          .font(.caption.weight(.medium))
+          .foregroundStyle(.green)
+          .padding(.horizontal, 7)
+          .padding(.vertical, 3)
+          .background(Color.green.opacity(0.09), in: Capsule())
       }
-    } label: {
-      Label("Google Drive", systemImage: "link.circle.fill")
-        .font(.caption.weight(.medium))
-        .foregroundStyle(.green)
-        .padding(.horizontal, 7)
-        .padding(.vertical, 3)
-        .background(Color.green.opacity(0.09), in: Capsule())
+      .menuStyle(.borderlessButton)
+      .fixedSize()
+      .help("Open, copy, or update this document's linked Google Drive publication")
+
+      if let primary = GoogleDrivePublicationBinding.primary(in: publications) {
+        Button {
+          Task { await store.updateGoogleDrivePublication(primary) }
+        } label: {
+          if isUpdating {
+            ProgressView()
+              .controlSize(.mini)
+              .frame(width: 14, height: 14)
+          } else {
+            Label("Update \(primary.format.title)", systemImage: "arrow.triangle.2.circlepath")
+              .labelStyle(.iconOnly)
+              .font(.caption.weight(.medium))
+              .foregroundStyle(.green)
+          }
+        }
+        .buttonStyle(.borderless)
+        .disabled(isUpdating)
+        .help("Update the published \(primary.format.title) (\(primary.scopeLabel.lowercased())) with this document's current content")
+        .accessibilityLabel("Update Published \(primary.format.title)")
+      }
     }
-    .menuStyle(.borderlessButton)
-    .fixedSize()
-    .help("Open or copy this document's linked Google Drive publication")
+  }
+
+  private var isUpdating: Bool {
+    store.updatingGoogleDrivePublicationID != nil || store.isPublishingDocument
   }
 }
 

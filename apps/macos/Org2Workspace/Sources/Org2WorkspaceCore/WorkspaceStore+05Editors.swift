@@ -450,6 +450,41 @@ extension WorkspaceStore {
     }
   }
 
+  /// One-click Update on the document's Google Drive pill: republishes the
+  /// linked artifact in place with the account that published it, without
+  /// opening the publisher. With no connected account, opens the publisher.
+  public func updateGoogleDrivePublication(_ binding: GoogleDrivePublicationBinding) async {
+    guard updatingGoogleDrivePublicationID == nil, !isPublishingDocument else { return }
+    let credentials = GoogleDriveOAuthCredentialKeychain.readCredentials()
+    guard let accountID = GoogleDriveAccountPreferences.preferredAccountID(
+            among: credentials,
+            linkedFileID: binding.fileID
+          ),
+          let credential = credentials.first(where: { $0.accountID == accountID })
+    else {
+      statusText = "Connect Google Drive to update this publication"
+      presentDocumentPublisher()
+      return
+    }
+    updatingGoogleDrivePublicationID = binding.id
+    defer { updatingGoogleDrivePublicationID = nil }
+    statusText = "Updating the linked \(binding.format.title) publication…"
+    do {
+      let current = try await GoogleDriveOAuthClient().refreshingIfNeeded(credential)
+      try GoogleDriveOAuthCredentialKeychain.saveCredential(current)
+      let outcome = try await publishDocument(
+        binding.updateRequest,
+        googleAccessToken: current.accessToken
+      )
+      if case .googleDrive(_, _, let fileID, _, _) = outcome {
+        GoogleDriveAccountPreferences.recordPublication(fileID: fileID, accountID: current.accountID)
+      }
+    } catch {
+      errorText = error.localizedDescription
+      statusText = "Could not update the \(binding.format.title) publication"
+    }
+  }
+
   /// Renders the sealed artifact for a link: the web page, a PDF rendered
   /// from it, or a Beamer PDF.
   private func renderLocalPublicationArtifact(

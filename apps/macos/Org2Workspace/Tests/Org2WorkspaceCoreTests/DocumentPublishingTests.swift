@@ -141,6 +141,66 @@ final class DocumentPublishingTests: XCTestCase {
     XCTAssertFalse(arguments.contains("--folder-id"))
   }
 
+  func testOneClickUpdateRepublishesTheLinkedArtifactInPlace() throws {
+    let docURL = try XCTUnwrap(URL(string: "https://docs.google.com/document/d/doc-whole/edit"))
+    let slidesURL = try XCTUnwrap(URL(string: "https://docs.google.com/presentation/d/slides-sub/edit"))
+    let olderWhole = GoogleDrivePublicationBinding(
+      format: .pdf,
+      fileID: "pdf-whole",
+      url: try XCTUnwrap(URL(string: "https://drive.google.com/file/d/pdf-whole/view")),
+      publishedAt: Date(timeIntervalSince1970: 1_000)
+    )
+    let newerWhole = GoogleDrivePublicationBinding(
+      format: .googleDocs,
+      fileID: "doc-whole",
+      url: docURL,
+      version: "4",
+      publishedAt: Date(timeIntervalSince1970: 2_000)
+    )
+    let newestSubtree = GoogleDrivePublicationBinding(
+      format: .googleSlides,
+      fileID: "slides-sub",
+      url: slidesURL,
+      publishedAt: Date(timeIntervalSince1970: 3_000),
+      scopeLine: 12
+    )
+
+    // The pill's Update button targets the newest whole-document artifact.
+    XCTAssertEqual(
+      GoogleDrivePublicationBinding.primary(in: [olderWhole, newestSubtree, newerWhole]),
+      newerWhole
+    )
+    XCTAssertEqual(GoogleDrivePublicationBinding.primary(in: [newestSubtree]), newestSubtree)
+    XCTAssertNil(GoogleDrivePublicationBinding.primary(in: []))
+
+    // Its request keeps the format and scope, so publishing updates the
+    // linked file instead of creating a new one.
+    XCTAssertEqual(
+      newestSubtree.updateRequest,
+      DocumentPublishRequest(destination: .googleDrive, format: .googleSlides, line: 12)
+    )
+    let arguments = WorkspaceStore.documentPublishArguments(
+      sourceFile: URL(fileURLWithPath: "/tmp/brief.org"),
+      request: newerWhole.updateRequest,
+      outputDirectory: nil,
+      googleBinding: newerWhole,
+      apply: true
+    )
+    XCTAssertEqual(
+      arguments,
+      [
+        "publish", "document",
+        "--file", "/tmp/brief.org",
+        "--to", "google-docs",
+        "--format", "json",
+        "--document-id", "doc-whole",
+        "--if-version", "4",
+        "--replace-existing",
+        "--apply",
+      ]
+    )
+  }
+
   func testGooglePublicationBindingPersistsAndUpdatesInFileProperties() throws {
     let source = """
     #+TITLE: Stable Brief

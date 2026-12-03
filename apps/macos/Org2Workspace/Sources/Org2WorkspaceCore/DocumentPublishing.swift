@@ -160,6 +160,19 @@ public struct GoogleDrivePublicationBinding: Identifiable, Hashable, Sendable {
     scopeLine.map { "Subtree at line \($0)" } ?? "Entire document"
   }
 
+  /// The request that republishes this artifact in place: same format and
+  /// scope, updating the linked Google Drive file.
+  public var updateRequest: DocumentPublishRequest {
+    DocumentPublishRequest(destination: .googleDrive, format: format, line: scopeLine)
+  }
+
+  /// The publication the one-click Update button targets: the most recently
+  /// published whole-document artifact, otherwise the most recent subtree.
+  public static func primary(in bindings: [GoogleDrivePublicationBinding]) -> GoogleDrivePublicationBinding? {
+    let newestFirst = bindings.sorted { ($0.publishedAt ?? .distantPast) > ($1.publishedAt ?? .distantPast) }
+    return newestFirst.first { $0.scopeLine == nil } ?? newestFirst.first
+  }
+
   fileprivate var propertyStem: String? {
     Self.propertyStem(for: format)
   }

@@ -3470,6 +3470,8 @@ public final class WorkspaceStore {
   public internal(set) var isExportingSlides = false
   public var isDocumentPublisherPresented = false
   public internal(set) var isPublishingDocument = false
+  /// The Google Drive publication a one-click Update is republishing.
+  public internal(set) var updatingGoogleDrivePublicationID: String?
   public internal(set) var localDocumentPublications: [LocalDocumentPublication] = []
   /// Public links this Mac created in the configured bucket, newest first.
   public internal(set) var publicBucketPublications: [PublicBucketPublication] = []
