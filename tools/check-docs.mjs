@@ -196,6 +196,18 @@ if (
 ) {
   fail("mobile follow-through steps must hide desktop connectors and use the compact numbered layout");
 }
+// The homepage hero renders in place: Avi asked (2026-12-03) to drop its
+// fade/rise/blur-in entrance, which read as heavy-handed.
+const homeStyles = fs.readFileSync(path.join(repoRoot, "docs/site/assets/home.css"), "utf8");
+const heroEntrance = homeStyles.match(/@keyframes\s+(home-word|home-underline|home-rise|home-rise-far|home-chip-in)\b/);
+if (heroEntrance) {
+  fail(`homepage hero must not fade or rise in on load (found @keyframes ${heroEntrance[1]} in docs/site/assets/home.css)`);
+}
+for (const block of homeStyles.matchAll(/@keyframes\s+([\w-]+)\s*\{((?:[^{}]|\{[^{}]*\})*)\}/g)) {
+  if (/\bfrom\s*\{[^}]*opacity:\s*0\b/.test(block[2])) {
+    fail(`homepage motion must not fade elements in on load (@keyframes ${block[1]} starts at opacity 0)`);
+  }
+}
 if (!/<h2\s+id="[^"]+">/.test(features)) {
   fail("features page sections must use addressable level-two headings");
 }

@@ -150,25 +150,6 @@
   display: inline-block;
 }
 
-.celorga-motion #content .celorga-hero2-title .w {
-  animation: home-word 1s var(--home-ease) both;
-  animation-delay: calc(80ms + var(--i) * 75ms);
-}
-
-.celorga-motion #content .celorga-hero2-title em::after {
-  animation: home-underline 0.9s var(--home-ease) 1s both;
-}
-
-@keyframes home-word {
-  from { opacity: 0; transform: translateY(0.42em) rotate(3deg); filter: blur(14px); }
-  to { opacity: 1; transform: none; filter: blur(0); }
-}
-
-@keyframes home-underline {
-  from { transform: scaleX(0); }
-  to { transform: scaleX(1); }
-}
-
 #content .celorga-hero2 > .celorga-hero2-kinetic {
   margin: clamp(1.4rem, 2.5vw, 2rem) auto 0;
   color: var(--fg);
@@ -234,24 +215,6 @@
 #content .celorga-hero2 > p.celorga-home-hero-note {
   margin: 1rem auto 0;
   font-size: 0.82rem;
-}
-
-/* Staggered entrance for the hero copy (pure CSS; no script required). */
-.celorga-motion #content .celorga-hero2-kinetic,
-.celorga-motion #content .celorga-hero2-lead,
-.celorga-motion #content .celorga-hero2 .celorga-hero-actions,
-.celorga-motion #content .celorga-hero2 .celorga-home-hero-note {
-  animation: home-rise 0.9s var(--home-ease) both;
-}
-
-.celorga-motion #content .celorga-hero2 > .celorga-hero2-kinetic { animation-delay: 0.75s; }
-.celorga-motion #content .celorga-hero2 > .celorga-hero2-lead { animation-delay: 0.9s; }
-.celorga-motion #content .celorga-hero2 .celorga-hero-actions { animation-delay: 1.05s; }
-.celorga-motion #content .celorga-hero2 .celorga-home-hero-note { animation-delay: 1.15s; }
-
-@keyframes home-rise {
-  from { opacity: 0; transform: translateY(18px); filter: blur(6px); }
-  to { opacity: 1; transform: none; filter: blur(0); }
 }
 
 /* Buttons: a little more presence everywhere on the homepage. */
@@ -335,15 +298,6 @@
   transform-origin: 50% 0;
   transform: rotateX(var(--tilt, 0deg)) scale(var(--tilt-scale, 1));
   will-change: transform;
-}
-
-.celorga-motion #content .celorga-hero2-stage {
-  animation: home-rise-far 1.3s var(--home-ease) 0.9s both;
-}
-
-@keyframes home-rise-far {
-  from { opacity: 0; transform: translateY(60px); }
-  to { opacity: 1; transform: none; }
 }
 
 #content .celorga-hero2-titlebar {
@@ -434,16 +388,10 @@
 #content .celorga-hero2-chip:nth-child(3) { bottom: 26%; left: -8%; }
 #content .celorga-hero2-chip:nth-child(4) { bottom: 9%; right: -5%; }
 
+/* The hero renders in place on load: no fade, rise, or blur-in entrance. */
 .celorga-motion #content .celorga-hero2-chip {
-  animation:
-    home-chip-in 0.9s var(--home-ease) both,
-    home-float 6s ease-in-out infinite alternate;
-  animation-delay: calc(2.1s + var(--c) * 0.35s), calc(var(--c) * -1.7s);
-}
-
-@keyframes home-chip-in {
-  from { opacity: 0; scale: 0.9; filter: blur(8px); }
-  to { opacity: 1; scale: 1; filter: blur(0); }
+  animation: home-float 6s ease-in-out infinite alternate;
+  animation-delay: calc(var(--c) * -1.7s);
 }
 
 @keyframes home-float {
