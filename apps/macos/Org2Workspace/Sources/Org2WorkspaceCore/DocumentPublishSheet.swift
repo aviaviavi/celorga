@@ -23,6 +23,11 @@ struct DocumentPublishSheet: View {
   @State private var errorText: String?
   @State private var restoredLinkedSlides = false
   @State private var publicBucketReady = false
+  @State private var restrictPublicLink = false
+  @State private var publicLinkAllowText = ""
+  /// The user changed who can open the link. Until then publishing keeps the
+  /// link's current access, whatever this sheet managed to read.
+  @State private var publicLinkAccessEdited = false
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
@@ -246,15 +251,20 @@ struct DocumentPublishSheet: View {
           .font(.callout)
           .foregroundStyle(.secondary)
         if publicBucketReady, let configuration = store.publicBucketConfiguration {
-          Text("Celorga uploads the sealed output to your bucket \(configuration.displayName) under an unguessable address. Anyone who receives the link can open it from anywhere, even while this Mac is asleep or offline. Nothing connects back to this Mac.")
+          Text(restrictPublicLink
+            ? "Celorga uploads the sealed output to your bucket \(configuration.displayName) under an unguessable address. Only the people you choose can open it, after signing in with Google, even while this Mac is asleep or offline. Nothing connects back to this Mac."
+            : "Celorga uploads the sealed output to your bucket \(configuration.displayName) under an unguessable address. Anyone who receives the link can open it from anywhere, even while this Mac is asleep or offline. Nothing connects back to this Mac.")
             .font(.callout)
             .foregroundStyle(.secondary)
+          publicLinkAccessPicker(configuration)
           if let existing = store.publicBucketPublication(for: request) {
             VStack(alignment: .leading, spacing: 6) {
               Label("Already published", systemImage: "link.circle.fill")
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.green)
-              Text("Publishing again replaces the content at the same link.")
+              Text(publicLinkAccessEdited
+                ? "Publishing again replaces the content at the same link and changes who can open it."
+                : "Publishing again replaces the content at the same link. Who can open it stays the same.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
               Text(existing.url.absoluteString)
@@ -554,7 +564,9 @@ struct DocumentPublishSheet: View {
           systemImage: "checkmark.circle.fill"
         )
         publicationLink(publication.url)
-        Text("Anyone who has this link can view the sealed \(result.artifact.selection). The source corpus remains inaccessible. Publishing the same content and format again updates this link.")
+        Text(publication.allowList.map {
+          "Only \($0.joined(separator: ", ")) can view the sealed \(result.artifact.selection), after signing in with Google. The source corpus remains inaccessible. Publishing the same content and format again updates this link."
+        } ?? "Anyone who has this link can view the sealed \(result.artifact.selection). The source corpus remains inaccessible. Publishing the same content and format again updates this link.")
           .font(.callout)
           .foregroundStyle(.secondary)
         Text("You can reopen, copy, or stop this link later in Settings → Sharing.")
@@ -685,7 +697,100 @@ struct DocumentPublishSheet: View {
       && preview != nil
       && previewedRequest == request
       && (destination != .googleDrive || googleCredential != nil)
-      && (destination != .publicLink || publicBucketReady)
+      && (destination != .publicLink || (publicBucketReady && publicLinkAccessIsValid))
+  }
+
+  /// What publishing sends: nil keeps the link's current access.
+  private var requestedPublicLinkAccess: PublicLinkAccess? {
+    guard destination == .publicLink, publicLinkAccessEdited else { return nil }
+    guard restrictPublicLink else { return .anyoneWithLink }
+    if case .success(let entries) = PublicLinkAccess.parseAllowList(publicLinkAllowText) {
+      return .restricted(entries)
+    }
+    return nil
+  }
+
+  private var publicLinkAllowListError: String? {
+    guard restrictPublicLink, !publicLinkAllowText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+    if case .failure(let error) = PublicLinkAccess.parseAllowList(publicLinkAllowText) { return error.localizedDescription }
+    return nil
+  }
+
+  private var publicLinkAccessIsValid: Bool {
+    guard restrictPublicLink, publicLinkAccessEdited else { return true }
+    return requestedPublicLinkAccess?.isRestricted == true
+      && store.publicBucketConfiguration?.supportsRestrictedLinks == true
+  }
+
+  @ViewBuilder
+  private func publicLinkAccessPicker(_ configuration: PublicBucketConfiguration) -> some View {
+    let existing = store.publicBucketPublication(for: request)
+    VStack(alignment: .leading, spacing: 8) {
+      Text("Who can open")
+        .font(.subheadline.weight(.semibold))
+      Picker("Who can open", selection: Binding(
+        get: { restrictPublicLink },
+        set: { newValue in
+          restrictPublicLink = newValue
+          publicLinkAccessEdited = true
+        }
+      )) {
+        Text("Anyone with the link").tag(false)
+        Text("Only people I choose").tag(true)
+          .selectionDisabled(!configuration.supportsRestrictedLinks && !restrictPublicLink)
+      }
+      .labelsHidden()
+      .pickerStyle(.radioGroup)
+      if restrictPublicLink {
+        TextField("Emails or @domains", text: Binding(
+          get: { publicLinkAllowText },
+          set: { newValue in
+            publicLinkAllowText = newValue
+            publicLinkAccessEdited = true
+          }
+        ), prompt: Text("alice@example.com, @example.org"))
+        .textFieldStyle(.roundedBorder)
+        if let publicLinkAllowListError {
+          Text(publicLinkAllowListError)
+            .font(.caption)
+            .foregroundStyle(.red)
+        } else {
+          Text("Google accounts, or everyone in a Google Workspace domain (@example.org). Viewers sign in with Google; nobody else can open the link, even if it\u{2019}s forwarded.")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
+      }
+      if !configuration.supportsRestrictedLinks {
+        Text(restrictPublicLink
+          ? "This link is restricted, but the bucket\u{2019}s public URL no longer has a verified Celorga gate. Run Save and Test in Settings → Sharing → Public Links before changing it."
+          : "To choose who can open links, put a Celorga gate in front of your bucket (celorga publish bucket deploy-gate), use its address as the public URL, then Save and Test in Settings.")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+      }
+    }
+    .task(id: existing?.id) {
+      await loadPublicLinkAccess(existing)
+    }
+  }
+
+  @MainActor
+  private func loadPublicLinkAccess(_ existing: PublicBucketPublication?) async {
+    guard !publicLinkAccessEdited else { return }
+    guard let existing else {
+      restrictPublicLink = false
+      publicLinkAllowText = ""
+      return
+    }
+    // Show what was last published from this Mac right away, then the bucket's answer.
+    showPublicLinkAccess(existing.access)
+    if let current = try? await store.publicBucketLinkAccess(existing.id), !publicLinkAccessEdited {
+      showPublicLinkAccess(current)
+    }
+  }
+
+  private func showPublicLinkAccess(_ access: PublicLinkAccess) {
+    restrictPublicLink = access.isRestricted
+    publicLinkAllowText = access.allowList?.joined(separator: ", ") ?? ""
   }
 
   private var existingGooglePublication: GoogleDrivePublicationBinding? {
@@ -748,7 +853,8 @@ struct DocumentPublishSheet: View {
       }
       let published = try await store.publishDocument(
         request,
-        googleAccessToken: googleAccessToken
+        googleAccessToken: googleAccessToken,
+        publicLinkAccess: requestedPublicLinkAccess
       )
       if case .googleDrive(_, _, let fileID, _, _) = published, let account = googleCredential {
         GoogleDriveAccountPreferences.recordPublication(fileID: fileID, accountID: account.accountID)

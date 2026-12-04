@@ -58,7 +58,7 @@ struct PublicBucketSettingsSection: View {
     } header: {
       Label("Public Links", systemImage: "globe")
     } footer: {
-      SettingsFooterText("Public links upload sealed documents to a bucket you own, so anyone with a link can open it from anywhere, even while this Mac is offline. Nothing connects back to this Mac, and Celorga runs no server for them. For Cloudflare R2: create a bucket, turn on its public r2.dev URL or connect a custom domain, and create an API token with Object Read & Write access to that bucket. The secret key is stored in Keychain on this Mac.")
+      SettingsFooterText("Public links upload sealed documents to a bucket you own, so anyone with a link can open it from anywhere, even while this Mac is offline. Nothing connects back to this Mac, and Celorga runs no server for them. For Cloudflare R2: create a bucket, turn on its public r2.dev URL or connect a custom domain, and create an API token with Object Read & Write access to that bucket. The secret key is stored in Keychain on this Mac. To choose who can open each link, deploy a Celorga gate in front of the bucket (celorga publish bucket deploy-gate) and use its address as the public URL; viewers then sign in with Google.")
     }
     .task { restore() }
     .confirmationDialog("Remove the public bucket?", isPresented: $isConfirmingRemove) {
@@ -104,6 +104,12 @@ struct PublicBucketSettingsSection: View {
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
             .background(.quaternary, in: Capsule())
+          if let allowList = publication.allowList {
+            Label("Restricted", systemImage: "lock.fill")
+              .font(.caption2.weight(.medium))
+              .foregroundStyle(.secondary)
+              .help("Only \(allowList.joined(separator: ", ")) (Google sign-in)")
+          }
         }
         Text(publication.url.absoluteString)
           .font(.caption2.monospaced())
@@ -155,7 +161,8 @@ struct PublicBucketSettingsSection: View {
       bucket: bucket,
       region: region,
       publicBaseURL: publicBaseURL,
-      keyPrefix: keyPrefix
+      keyPrefix: keyPrefix,
+      supportsRestrictedLinks: store.publicBucketConfiguration?.supportsRestrictedLinks ?? false
     ).normalized
   }
 
@@ -187,16 +194,22 @@ struct PublicBucketSettingsSection: View {
       statusMessage = PublicBucketError.missingCredentials.localizedDescription
       return
     }
-    let configuration = editedConfiguration
+    var configuration = editedConfiguration
     do {
       let result = try await store.checkPublicBucket(configuration, credentials: credentials)
+      configuration.supportsRestrictedLinks = result.restrictedLinksAvailable
       try PublicBucketCredentialKeychain.save(credentials)
       store.savePublicBucketConfiguration(configuration)
       secretAccessKey = ""
       hasSavedSecret = true
-      if result.publiclyReadable {
+      if result.publiclyReadable && result.gateDetected && !result.restrictedLinksAvailable {
+        statusIsError = true
+        statusMessage = "Saved, and a Celorga gate answers at the public URL, but a restricted test page did not ask for sign-in. Check the gate's Google sign-in settings and that it serves this bucket; links can't be restricted until then."
+      } else if result.publiclyReadable {
         statusIsError = false
-        statusMessage = "Saved. Celorga uploaded, opened, and deleted a test page in \(configuration.displayName)."
+        statusMessage = result.restrictedLinksAvailable
+          ? "Saved. Celorga uploaded, opened, and deleted a test page in \(configuration.displayName), and the Celorga gate asked for sign-in on a restricted one. You can choose who can open each link."
+          : "Saved. Celorga uploaded, opened, and deleted a test page in \(configuration.displayName)."
       } else {
         statusIsError = true
         statusMessage = "Saved, but the public URL did not serve the test page. \(result.detail ?? "")"

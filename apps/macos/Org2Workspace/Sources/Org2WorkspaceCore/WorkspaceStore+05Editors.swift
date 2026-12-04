@@ -307,9 +307,12 @@ extension WorkspaceStore {
     return result
   }
 
+  /// `publicLinkAccess` applies to public links only. Nil keeps an existing
+  /// link's access (a new link is public).
   public func publishDocument(
     _ request: DocumentPublishRequest,
-    googleAccessToken: String? = nil
+    googleAccessToken: String? = nil,
+    publicLinkAccess: PublicLinkAccess? = nil
   ) async throws -> DocumentPublishOutcome {
     guard request.destination.formats.contains(request.format) else {
       throw DocumentPublishingError.unsupportedFormat
@@ -329,7 +332,7 @@ extension WorkspaceStore {
 
     switch request.destination {
     case .publicLink:
-      return try await publishPublicBucketDocument(request, sourceFile: sourceFile)
+      return try await publishPublicBucketDocument(request, sourceFile: sourceFile, access: publicLinkAccess)
 
     case .localLink:
       let (result, data, mediaType, _) = try await renderLocalPublicationArtifact(
@@ -574,10 +577,35 @@ extension WorkspaceStore {
       ["publish", "bucket", "check"] + configuration.cliArguments + ["--apply", "--format", "json"],
       environment: credentials.environment
     )
+    let gate = output.result.gate
     return PublicBucketCheckResult(
       publiclyReadable: output.result.publiclyReadable ?? false,
-      detail: output.result.detail
+      detail: output.result.detail,
+      gateDetected: gate?.detected ?? false,
+      restrictedLinksAvailable: gate?.detected == true && gate?.signIn == true && gate?.enforcesAllowList == true
     )
+  }
+
+  /// Reads who can open a link from the bucket itself, so a change made with
+  /// the CLI or on another Mac is not overwritten by stale local state.
+  public func publicBucketLinkAccess(_ publicationID: String) async throws -> PublicLinkAccess? {
+    guard let publication = publicBucketPublications.first(where: { $0.id == publicationID }),
+          let configuration = publicBucketConfiguration, configuration.isComplete,
+          configuration.identity == publication.targetIdentity,
+          let credentials = publicBucketCredentials(), credentials.isComplete
+    else { return nil }
+    let output: PublicBucketCommandResult = try await cli.runJSON(
+      ["publish", "bucket", "access", "show"] + configuration.cliArguments
+        + ["--object-id", publication.id, "--format", "json"],
+      environment: credentials.environment
+    )
+    guard let access = PublicLinkAccess.fromCLI(output.result.access) else { return nil }
+    if let index = publicBucketPublications.firstIndex(where: { $0.id == publicationID }),
+       publicBucketPublications[index].allowList != access.allowList {
+      publicBucketPublications[index].allowList = access.allowList
+      PublicBucketPublicationList.save(publicBucketPublications, defaults: defaults)
+    }
+    return access
   }
 
   public func revokePublicBucketPublication(_ publicationID: String) async throws {
@@ -610,7 +638,8 @@ extension WorkspaceStore {
 
   private func publishPublicBucketDocument(
     _ request: DocumentPublishRequest,
-    sourceFile: URL
+    sourceFile: URL,
+    access: PublicLinkAccess?
   ) async throws -> DocumentPublishOutcome {
     guard let configuration = publicBucketConfiguration, configuration.isComplete else {
       throw PublicBucketError.notConfigured
@@ -640,7 +669,8 @@ extension WorkspaceStore {
         request: request,
         configuration: configuration,
         objectID: existing?.id,
-        pdfFile: pdfFile
+        pdfFile: pdfFile,
+        access: access
       ),
       environment: credentials.environment
     )
@@ -662,7 +692,8 @@ extension WorkspaceStore {
       targetIdentity: configuration.identity,
       bucketName: configuration.displayName,
       createdAt: existing?.createdAt ?? now,
-      updatedAt: now
+      updatedAt: now,
+      allowList: PublicLinkAccess.fromCLI(result.destination["access"])?.allowList
     )
     publicBucketPublications.removeAll { $0.id == publication.id }
     publicBucketPublications.insert(publication, at: 0)
@@ -678,7 +709,8 @@ extension WorkspaceStore {
     request: DocumentPublishRequest,
     configuration: PublicBucketConfiguration,
     objectID: String?,
-    pdfFile: URL?
+    pdfFile: URL?,
+    access: PublicLinkAccess? = nil
   ) -> [String] {
     var arguments = [
       "publish", "document",
@@ -695,6 +727,7 @@ extension WorkspaceStore {
     if let pdfFile {
       arguments.append(contentsOf: ["--pdf-file", pdfFile.path])
     }
+    arguments.append(contentsOf: PublicLinkAccess.cliArguments(for: access, replacing: objectID != nil))
     arguments.append("--apply")
     return arguments
   }

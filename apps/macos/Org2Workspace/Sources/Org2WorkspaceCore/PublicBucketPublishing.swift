@@ -16,6 +16,9 @@ public struct PublicBucketConfiguration: Codable, Hashable, Sendable {
   public var region: String
   public var publicBaseURL: String
   public var keyPrefix: String
+  /// Set by Save and Test when a Celorga gate answers at the public URL and a
+  /// restricted probe asks for sign-in. Only then can links be restricted.
+  public var supportsRestrictedLinks: Bool
 
   public static let defaultRegion = "auto"
   public static let defaultKeyPrefix = "p/"
@@ -26,13 +29,29 @@ public struct PublicBucketConfiguration: Codable, Hashable, Sendable {
     bucket: String = "",
     region: String = PublicBucketConfiguration.defaultRegion,
     publicBaseURL: String = "",
-    keyPrefix: String = PublicBucketConfiguration.defaultKeyPrefix
+    keyPrefix: String = PublicBucketConfiguration.defaultKeyPrefix,
+    supportsRestrictedLinks: Bool = false
   ) {
     self.endpoint = endpoint
     self.bucket = bucket
     self.region = region
     self.publicBaseURL = publicBaseURL
     self.keyPrefix = keyPrefix
+    self.supportsRestrictedLinks = supportsRestrictedLinks
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case endpoint, bucket, region, publicBaseURL, keyPrefix, supportsRestrictedLinks
+  }
+
+  public init(from decoder: Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    endpoint = try container.decode(String.self, forKey: .endpoint)
+    bucket = try container.decode(String.self, forKey: .bucket)
+    region = try container.decode(String.self, forKey: .region)
+    publicBaseURL = try container.decode(String.self, forKey: .publicBaseURL)
+    keyPrefix = try container.decode(String.self, forKey: .keyPrefix)
+    supportsRestrictedLinks = try container.decodeIfPresent(Bool.self, forKey: .supportsRestrictedLinks) ?? false
   }
 
   /// Trims whitespace and fills the defaults the CLI would apply.
@@ -43,7 +62,8 @@ public struct PublicBucketConfiguration: Codable, Hashable, Sendable {
       bucket: bucket.trimmingCharacters(in: .whitespacesAndNewlines),
       region: trimmedRegion.isEmpty ? Self.defaultRegion : trimmedRegion,
       publicBaseURL: publicBaseURL.trimmingCharacters(in: .whitespacesAndNewlines),
-      keyPrefix: keyPrefix.trimmingCharacters(in: .whitespacesAndNewlines)
+      keyPrefix: keyPrefix.trimmingCharacters(in: .whitespacesAndNewlines),
+      supportsRestrictedLinks: supportsRestrictedLinks
     )
   }
 
@@ -185,6 +205,13 @@ public struct PublicBucketPublication: Codable, Identifiable, Hashable, Sendable
   public var bucketName: String
   public var createdAt: Date
   public var updatedAt: Date
+  /// Who may open the link, as last published from this Mac. Nil means
+  /// anyone with the link.
+  public var allowList: [String]?
+
+  public var access: PublicLinkAccess {
+    allowList.map { PublicLinkAccess.restricted($0) } ?? .anyoneWithLink
+  }
 
   public var format: DocumentPublishFormat? {
     formatRawValue.flatMap(DocumentPublishFormat.init(rawValue:))
@@ -201,7 +228,8 @@ public struct PublicBucketPublication: Codable, Identifiable, Hashable, Sendable
     targetIdentity: String,
     bucketName: String,
     createdAt: Date = Date(),
-    updatedAt: Date = Date()
+    updatedAt: Date = Date(),
+    allowList: [String]? = nil
   ) {
     self.id = id
     self.title = title
@@ -214,6 +242,94 @@ public struct PublicBucketPublication: Codable, Identifiable, Hashable, Sendable
     self.bucketName = bucketName
     self.createdAt = createdAt
     self.updatedAt = updatedAt
+    self.allowList = allowList
+  }
+}
+
+/// Who can open a public link. Restricting needs a Celorga gate in front of
+/// the bucket; viewers then sign in with Google.
+public enum PublicLinkAccess: Codable, Hashable, Sendable {
+  case anyoneWithLink
+  /// Google accounts (`alice@example.com`) and Workspace domains (`@example.org`).
+  case restricted([String])
+
+  public var allowList: [String]? {
+    if case .restricted(let entries) = self { return entries }
+    return nil
+  }
+
+  public var isRestricted: Bool { allowList != nil }
+
+  public var summary: String {
+    switch self {
+    case .anyoneWithLink: "Anyone with the link"
+    case .restricted(let entries): "Only \(entries.joined(separator: ", "))"
+    }
+  }
+
+  /// Arguments for `celorga publish document --to bucket`. Nil access keeps
+  /// the link's current access (a new link is public). Making an existing link
+  /// public must be explicit, so `--public` is sent only when replacing.
+  static func cliArguments(for access: PublicLinkAccess?, replacing: Bool) -> [String] {
+    switch access {
+    case .none: []
+    case .anyoneWithLink: replacing ? ["--public"] : []
+    case .restricted(let entries): entries.flatMap { ["--allow", $0] }
+    }
+  }
+
+  /// The `access` object in a bucket command result.
+  static func fromCLI(_ value: JSONValue?) -> PublicLinkAccess? {
+    guard let object = value?.objectValue, let kind = object["kind"]?.stringValue else { return nil }
+    if kind == "public" { return .anyoneWithLink }
+    if kind == "restricted" {
+      return .restricted((object["allow"]?.arrayValue ?? []).compactMap(\.stringValue))
+    }
+    return nil
+  }
+
+  public enum ParseError: LocalizedError, Equatable, Sendable {
+    case empty
+    case invalid(String)
+
+    public var errorDescription: String? {
+      switch self {
+      case .empty: "Add at least one email address or @domain."
+      case .invalid(let entry): "\u{201C}\(entry)\u{201D} isn\u{2019}t an email address or @domain."
+      }
+    }
+  }
+
+  /// Parses comma- or space-separated entries the way the CLI does: lowercased,
+  /// duplicates dropped. The CLI validates again before anything is uploaded.
+  public static func parseAllowList(_ text: String) -> Result<[String], ParseError> {
+    var seen = Set<String>()
+    var entries: [String] = []
+    let separators = CharacterSet(charactersIn: ",;").union(.whitespacesAndNewlines)
+    for raw in text.components(separatedBy: separators) where !raw.isEmpty {
+      let entry = raw.lowercased()
+      guard isValidEntry(entry) else { return .failure(.invalid(raw)) }
+      if seen.insert(entry).inserted { entries.append(entry) }
+    }
+    return entries.isEmpty ? .failure(.empty) : .success(entries)
+  }
+
+  static func isValidEntry(_ entry: String) -> Bool {
+    if entry.hasPrefix("@") { return isValidDomain(String(entry.dropFirst())) }
+    guard let at = entry.lastIndex(of: "@"), at != entry.startIndex else { return false }
+    let local = entry[..<at]
+    let domain = entry[entry.index(after: at)...]
+    return local.count <= 64
+      && local.range(of: #"^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+$"#, options: .regularExpression) != nil
+      && isValidDomain(String(domain))
+  }
+
+  private static func isValidDomain(_ domain: String) -> Bool {
+    domain.count <= 253
+      && domain.range(
+        of: #"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$"#,
+        options: .regularExpression
+      ) != nil
   }
 }
 
@@ -237,13 +353,32 @@ public enum PublicBucketPublicationList {
 public struct PublicBucketCheckResult: Sendable, Equatable {
   public let publiclyReadable: Bool
   public let detail: String?
+  /// A Celorga gate answers at the public URL.
+  public let gateDetected: Bool
+  /// The gate has sign-in configured and a restricted probe asked for sign-in.
+  public let restrictedLinksAvailable: Bool
+
+  public init(publiclyReadable: Bool, detail: String?, gateDetected: Bool = false, restrictedLinksAvailable: Bool = false) {
+    self.publiclyReadable = publiclyReadable
+    self.detail = detail
+    self.gateDetected = gateDetected
+    self.restrictedLinksAvailable = restrictedLinksAvailable
+  }
 }
 
 struct PublicBucketCommandResult: Decodable {
+  struct Gate: Decodable {
+    let detected: Bool
+    let signIn: Bool?
+    let enforcesAllowList: Bool?
+  }
+
   struct Result: Decodable {
     let publiclyReadable: Bool?
     let detail: String?
     let deletedKeys: [String]?
+    let gate: Gate?
+    let access: JSONValue?
   }
 
   let applied: Bool
