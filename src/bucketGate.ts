@@ -431,7 +431,7 @@ p{margin:.5rem 0;opacity:.8}
 a.button,button{font:inherit;padding:.55rem 1rem;border-radius:.5rem;border:1px solid #8884;background:transparent;color:inherit;text-decoration:none;cursor:pointer}
 a.primary{background:#1a73e8;border-color:#1a73e8;color:#fff}
 form{margin:0}
-</style></head><body><main>${bodyHtml}</main></body></html>`;
+</style></head><body><main>${brand}${bodyHtml}</main></body></html>`;
   return new Response(html, {
     status,
     headers: {
@@ -444,6 +444,13 @@ form{margin:0}
     },
   });
 }
+
+// The gate is a single uploaded module. Keep its inline mark in sync with
+// docs/brand/celorga/logo-light.svg and use the page foreground in dark mode.
+const brand = `<svg role="img" aria-label="Celorga" viewBox="240 65 480 470" width="54" height="54" xmlns="http://www.w3.org/2000/svg">
+  <path d="M627.7 162.1 A180 180 0 1 0 627.7 437.9" fill="none" stroke="currentColor" stroke-width="80" stroke-linecap="round"/>
+  <path d="M622 352V248 M667 326L577 274 M577 326L667 274" fill="none" stroke="#14b8a6" stroke-width="26" stroke-linecap="round"/>
+</svg>`;
 
 function startUrl(returnPath: string): string {
   return `${GATE_GOOGLE_START_PATH}?return=${encodeURIComponent(returnPath)}`;
@@ -529,6 +536,32 @@ export function gateObjectKey(pathname: string, keyPrefix: string): string | nul
   return key;
 }
 
+const ACCOUNT_PATH = "/_celorga/account";
+
+// Cloudflare provides a streaming HTML parser. Node callers can still serve
+// the original bytes when running without the Workers runtime.
+declare const HTMLRewriter: {
+  new(): {
+    on(selector: string, handlers: { element(element: { prepend(html: string, options: { html: boolean }): void }): void }): {
+      transform(response: Response): Response;
+    };
+  };
+};
+
+function withAccountLink(response: Response, url: URL): Response {
+  if (typeof HTMLRewriter === "undefined" || !/^text\/html\b/i.test(response.headers.get("content-type") ?? "")) return response;
+  response.headers.delete("content-length");
+  if (!response.body) return response;
+  const href = new URL(ACCOUNT_PATH, url.origin);
+  href.searchParams.set("return", url.pathname + url.search);
+  // The artifact may contain scripts. Keep personal details on a gate-owned
+  // page and link there using an absolute URL independent of the document base.
+  const link = `<nav aria-label="Viewer account" style="text-align:right;padding:6px 12px;font:13px system-ui"><a target="_blank" rel="noopener noreferrer" href="${escapeHtml(href.href)}">Signed-in account</a></nav>`;
+  return new HTMLRewriter().on("body", {
+    element(body) { body.prepend(link, { html: true }); },
+  }).transform(response);
+}
+
 function contentTypeFor(object: GateObjectHead): string {
   const declared = object.httpMetadata?.contentType;
   if (declared) return declared;
@@ -576,7 +609,7 @@ async function serveObject(request: Request, url: URL, config: GateConfig, nowSe
   const identity = await readSession(request, config, nowSeconds);
   if (!identity) return deny(signInPage(returnPath));
   if (!gateIdentityAllowed(policy, identity)) return deny(forbiddenPage(identity, returnPath));
-  return objectResponse(object, body, policy, config);
+  return withAccountLink(objectResponse(object, body, policy, config), url);
 }
 
 function callbackUrl(url: URL): string {
@@ -704,6 +737,15 @@ export function createBucketGate(options: GateOptions = {}): BucketGate {
         }
         if (request.method !== "GET" && request.method !== "HEAD") {
           return page(405, "Method not allowed", "<h1>Method not allowed</h1>", { allow: "GET, HEAD" });
+        }
+        if (path === ACCOUNT_PATH) {
+          const returnPath = sanitizeGateReturnPath(url.searchParams.get("return"));
+          const identity = await readSession(request, config, nowSeconds);
+          if (!identity) return signInPage(returnPath);
+          return page(200, "Your Google account", `<h1>Your Google account</h1>
+<p>Signed in as <strong>${escapeHtml(identity.email)}</strong></p>
+<div class="actions"><a class="button primary" href="${escapeHtml(startUrl(returnPath))}">Switch account</a>
+<a class="button" href="${escapeHtml(returnPath)}">Return to document</a></div>`);
         }
         if (path === GATE_INFO_PATH) return gateInfo(config);
         if (path === GATE_GOOGLE_START_PATH) return startGoogleSignIn(url, config, nowSeconds);
