@@ -83,9 +83,15 @@ The Mac app's **Settings → Meetings** tab selects and tests one of these provi
 
 1. **Automatic** uses local Whisper when it can actually launch, then macOS Speech. A fallback is recorded in `:transcription_error:` instead of being silently hidden.
 2. **Local Whisper** uses the bundled or installed `whisper.cpp` runtime and does not change providers on failure. The model path and language can be overridden in the UI.
-3. **Fluid Voice** calls its loopback-only Local API and uses the speech model selected in Fluid Voice. Selecting it makes Celorga detect the installed app, enable and briefly relaunch its Local API when needed, and verify `/v1/health`; an already healthy connection is left running. Celorga splits recordings into overlapping chunks below Fluid Voice's five-minute request ceiling.
+3. **Fluid Voice** calls its loopback-only Local API and uses the speech model selected in Fluid Voice. Selecting it makes Celorga detect the installed app, enable and briefly relaunch its Local API when needed, and verify `/v1/health`; an already healthy connection is left running. Celorga splits recordings into overlapping chunks below Fluid Voice's five-minute request ceiling. Fluid Voice runs one speech job at a time, so Celorga transcribes the microphone and system-audio tracks one after the other and waits up to five minutes when Fluid Voice is busy with a dictation or another file instead of failing the meeting. AI chat dictation does not wait; it falls back to the on-device chain immediately.
 4. **macOS Speech** uses Apple's built-in Speech recognizer directly.
 5. **Custom Command** substitutes `{audio}` with the quoted local audio path, or appends the path, and reads transcript text from standard output.
+
+A microphone track that contains no signal at all is not sent to a speech
+engine. A dead input, such as a laptop's built-in microphone while the lid is
+closed, records exact zeros; Celorga names that in `:transcription_error:` and
+still transcribes the system-audio track. Choose a working input in macOS
+Sound settings before the next recording.
 
 The provider, endpoint, model path, language, and custom command are stored in
 the Mac app's local preferences rather than the corpus. The Fluid Voice endpoint

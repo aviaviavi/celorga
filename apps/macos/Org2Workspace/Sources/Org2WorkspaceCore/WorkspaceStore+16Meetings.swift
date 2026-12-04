@@ -880,7 +880,7 @@ extension WorkspaceStore {
   ) async -> MeetingTranscriptResult {
     let configuration = meetingTranscriptionConfiguration()
     guard let systemAudioURL else {
-      let microphone = await transcribeAudioForMeeting(
+      let microphone = await transcribeMicrophoneForMeeting(
         microphoneAudioURL,
         configuration: configuration
       )
@@ -907,9 +907,10 @@ extension WorkspaceStore {
     let microphone: MeetingTranscriptResult
     let systemAudio: MeetingTranscriptResult
     if serializesSources {
-      // Two Whisper processes can each create their own CPU thread pool. Keep
-      // those providers on one background lane so the app stays responsive.
-      microphone = await transcribeAudioForMeeting(
+      // Two Whisper processes can each create their own CPU thread pool, and
+      // Fluid Voice refuses a second file while one is active. Keep those
+      // providers on one lane so both sources get transcribed.
+      microphone = await transcribeMicrophoneForMeeting(
         microphoneAudioURL,
         configuration: configuration
       )
@@ -918,7 +919,7 @@ extension WorkspaceStore {
         configuration: configuration
       )
     } else {
-      async let microphoneResult = transcribeAudioForMeeting(
+      async let microphoneResult = transcribeMicrophoneForMeeting(
         microphoneAudioURL,
         configuration: configuration
       )
@@ -935,9 +936,34 @@ extension WorkspaceStore {
     )
   }
 
+  nonisolated static let silentMicrophoneRecordingMessage =
+    "The microphone recorded only silence. Check the input selected in macOS Sound settings; "
+    + "a closed laptop lid turns off the built-in microphone."
+
+  /// A dead input records exact zeros. Say so instead of sending the file to a
+  /// speech engine that can only report that it produced no text.
+  private func transcribeMicrophoneForMeeting(
+    _ audioURL: URL,
+    configuration: MeetingTranscriptionConfiguration
+  ) async -> MeetingTranscriptResult {
+    let isSilent = await Task.detached(priority: .utility) {
+      MeetingArtifactWriter.audioIsDigitalSilence(at: audioURL)
+    }.value
+    guard !isSilent else {
+      return MeetingTranscriptResult(
+        text: "",
+        status: .failed,
+        engine: "not transcribed",
+        errorMessage: Self.silentMicrophoneRecordingMessage
+      )
+    }
+    return await transcribeAudioForMeeting(audioURL, configuration: configuration)
+  }
+
   func transcribeAudioForMeeting(
     _ audioURL: URL,
-    configuration: MeetingTranscriptionConfiguration? = nil
+    configuration: MeetingTranscriptionConfiguration? = nil,
+    fluidVoiceBusyRetryLimit: TimeInterval = FluidVoiceTranscriber.busyRetryLimit
   ) async -> MeetingTranscriptResult {
     if let meetingTranscriptionForTesting {
       return await meetingTranscriptionForTesting(audioURL)
@@ -985,8 +1011,11 @@ extension WorkspaceStore {
       }
     case .fluidVoice:
       do {
-        return try await FluidVoiceTranscriber(endpoint: configuration.fluidVoiceEndpoint)
-          .transcribe(audioURL: audioURL)
+        return try await FluidVoiceTranscriber(
+          endpoint: configuration.fluidVoiceEndpoint,
+          busyRetryLimit: fluidVoiceBusyRetryLimit
+        )
+        .transcribe(audioURL: audioURL)
       } catch {
         return failedTranscriptionResult(engine: "Fluid Voice", error: error.localizedDescription)
       }
@@ -1048,7 +1077,15 @@ extension WorkspaceStore {
             language: configuration.language
           )
     return await Self.transcribeAIChatDictation(
-      primary: { await self.transcribeAudioForMeeting(audioURL, configuration: configuration) },
+      // A person is waiting on dictation, so a busy Fluid Voice goes straight
+      // to the fallback instead of being waited out like a finished meeting.
+      primary: {
+        await self.transcribeAudioForMeeting(
+          audioURL,
+          configuration: configuration,
+          fluidVoiceBusyRetryLimit: 0
+        )
+      },
       fallback: fallbackConfiguration.map { fallbackConfiguration in
         { await self.transcribeAudioForMeeting(audioURL, configuration: fallbackConfiguration) }
       }

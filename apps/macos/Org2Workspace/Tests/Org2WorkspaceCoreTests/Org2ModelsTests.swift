@@ -55,6 +55,20 @@ private final class ThreadSafeTestFlag: @unchecked Sendable {
   }
 }
 
+private actor ConcurrentTranscriptionTracker {
+  private var active = 0
+  private(set) var maximumActive = 0
+
+  func begin() {
+    active += 1
+    maximumActive = max(maximumActive, active)
+  }
+
+  func end() {
+    active -= 1
+  }
+}
+
 private final class ThreadSafeStringRecorder: @unchecked Sendable {
   private let lock = NSLock()
   private var storage: [String] = []
@@ -6155,6 +6169,196 @@ final class Org2ModelsTests: XCTestCase {
     XCTAssertTrue(result.engine.contains("Fluid Voice (Parakeet"))
     XCTAssertGreaterThan(requestedPaths.values.count, 1)
     XCTAssertTrue(requestedPaths.values.allSatisfy { !FileManager.default.fileExists(atPath: $0) })
+  }
+
+  func testFluidVoiceWaitsForABusyLocalAPIInsteadOfFailing() async throws {
+    let root = FileManager.default.temporaryDirectory
+      .appendingPathComponent("org2-workspace-fluid-voice-busy-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let audioURL = root.appendingPathComponent("meeting.m4a")
+    try writeSilentM4A(to: audioURL)
+    defer {
+      FluidVoiceTestURLProtocol.reset()
+      try? FileManager.default.removeItem(at: root)
+    }
+
+    let attempts = ThreadSafeStringRecorder()
+    FluidVoiceTestURLProtocol.setRequestHandler { request in
+      attempts.append("attempt")
+      let isBusy = attempts.values.count <= 2
+      let response = try XCTUnwrap(HTTPURLResponse(
+        url: request.url!,
+        statusCode: isBusy ? 400 : 200,
+        httpVersion: nil,
+        headerFields: ["Content-Type": "application/json"]
+      ))
+      let payload: [String: Any] = isBusy
+        ? ["error": "Wait for the active dictation to finish."]
+        : ["text": "after the wait", "confidence": 0.9, "sampleCount": 640, "provider": "Parakeet"]
+      let data = try JSONSerialization.data(withJSONObject: payload)
+      return (response, data)
+    }
+    let sessionConfiguration = URLSessionConfiguration.ephemeral
+    sessionConfiguration.protocolClasses = [FluidVoiceTestURLProtocol.self]
+    let transcriber = try FluidVoiceTranscriber(
+      session: URLSession(configuration: sessionConfiguration),
+      busyRetryInterval: 0.01,
+      busyRetryLimit: 30
+    )
+
+    let result = try await transcriber.transcribe(audioURL: audioURL)
+
+    XCTAssertEqual(result.text, "after the wait")
+    XCTAssertEqual(attempts.values.count, 3)
+  }
+
+  func testFluidVoiceStopsWaitingForABusyLocalAPIAtTheLimitAndNeverRetriesOtherRejections() async throws {
+    let root = FileManager.default.temporaryDirectory
+      .appendingPathComponent("org2-workspace-fluid-voice-limit-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let audioURL = root.appendingPathComponent("meeting.m4a")
+    try writeSilentM4A(to: audioURL)
+    defer {
+      FluidVoiceTestURLProtocol.reset()
+      try? FileManager.default.removeItem(at: root)
+    }
+    let sessionConfiguration = URLSessionConfiguration.ephemeral
+    sessionConfiguration.protocolClasses = [FluidVoiceTestURLProtocol.self]
+    let session = URLSession(configuration: sessionConfiguration)
+
+    for (message, retries) in [
+      ("Wait for the active local API transcription to finish.", true),
+      ("The audio file could not be decoded.", false)
+    ] {
+      let attempts = ThreadSafeStringRecorder()
+      FluidVoiceTestURLProtocol.setRequestHandler { request in
+        attempts.append("attempt")
+        let response = try XCTUnwrap(HTTPURLResponse(
+          url: request.url!,
+          statusCode: 400,
+          httpVersion: nil,
+          headerFields: ["Content-Type": "application/json"]
+        ))
+        let data = try JSONSerialization.data(withJSONObject: ["error": message])
+        return (response, data)
+      }
+      let transcriber = try FluidVoiceTranscriber(
+        session: session,
+        busyRetryInterval: 0.01,
+        busyRetryLimit: 0.1
+      )
+
+      do {
+        _ = try await transcriber.transcribe(audioURL: audioURL)
+        XCTFail("Expected Fluid Voice to reject the transcription")
+      } catch {
+        XCTAssertEqual(
+          error.localizedDescription,
+          FluidVoiceTranscriberError.rejected(message).localizedDescription
+        )
+      }
+      if retries {
+        XCTAssertGreaterThan(attempts.values.count, 1)
+      } else {
+        XCTAssertEqual(attempts.values.count, 1)
+      }
+    }
+  }
+
+  @MainActor
+  func testFluidVoiceTranscribesMeetingSourcesOneAtATime() async throws {
+    let suiteName = "org2-fluid-voice-serial-\(UUID().uuidString)"
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+    let root = FileManager.default.temporaryDirectory
+      .appendingPathComponent("org2-workspace-fluid-voice-serial-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer {
+      defaults.removePersistentDomain(forName: suiteName)
+      try? FileManager.default.removeItem(at: root)
+    }
+    let microphone = root.appendingPathComponent("meeting.wav")
+    let systemAudio = root.appendingPathComponent("meeting.system.m4a")
+    try writeWAV(to: microphone, amplitude: 0.2)
+    try Data("system audio".utf8).write(to: systemAudio)
+    let cli = try Org2CLI(repoRoot: Org2CLI.defaultRepoRoot())
+    let store = WorkspaceStore(cli: cli, defaults: defaults)
+    store.meetingTranscriptionProvider = .fluidVoice
+    let tracker = ConcurrentTranscriptionTracker()
+    store.meetingTranscriptionForTesting = { url in
+      await tracker.begin()
+      try? await Task.sleep(nanoseconds: 50_000_000)
+      await tracker.end()
+      return MeetingTranscriptResult(text: "heard \(url.lastPathComponent)", status: .complete, engine: "test")
+    }
+
+    let transcript = await store.transcribeRecordedMeetingAudio(
+      microphoneAudioURL: microphone,
+      systemAudioURL: systemAudio,
+      systemAudioCaptureError: nil
+    )
+
+    let maximumActive = await tracker.maximumActive
+    XCTAssertEqual(maximumActive, 1)
+    XCTAssertEqual(transcript.status, .complete)
+    XCTAssertTrue(transcript.text.contains("heard meeting.wav"), transcript.text)
+    XCTAssertTrue(transcript.text.contains("heard meeting.system.m4a"), transcript.text)
+    XCTAssertNil(transcript.errorMessage)
+  }
+
+  @MainActor
+  func testSilentMicrophoneRecordingIsNamedAndSystemAudioIsStillTranscribed() async throws {
+    let suiteName = "org2-silent-microphone-\(UUID().uuidString)"
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+    let root = FileManager.default.temporaryDirectory
+      .appendingPathComponent("org2-workspace-silent-microphone-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer {
+      defaults.removePersistentDomain(forName: suiteName)
+      try? FileManager.default.removeItem(at: root)
+    }
+    let microphone = root.appendingPathComponent("meeting.wav")
+    let systemAudio = root.appendingPathComponent("meeting.system.m4a")
+    try writeWAV(to: microphone, amplitude: 0)
+    try Data("system audio".utf8).write(to: systemAudio)
+    let cli = try Org2CLI(repoRoot: Org2CLI.defaultRepoRoot())
+    let store = WorkspaceStore(cli: cli, defaults: defaults)
+    store.meetingTranscriptionProvider = .fluidVoice
+    let transcribed = ThreadSafeStringRecorder()
+    store.meetingTranscriptionForTesting = { url in
+      transcribed.append(url.lastPathComponent)
+      return MeetingTranscriptResult(text: "They said hello", status: .complete, engine: "test")
+    }
+
+    let transcript = await store.transcribeRecordedMeetingAudio(
+      microphoneAudioURL: microphone,
+      systemAudioURL: systemAudio,
+      systemAudioCaptureError: nil
+    )
+
+    XCTAssertEqual(transcribed.values, ["meeting.system.m4a"])
+    XCTAssertEqual(transcript.status, .complete)
+    XCTAssertTrue(transcript.text.contains("They said hello"), transcript.text)
+    XCTAssertEqual(
+      transcript.errorMessage,
+      "microphone: \(WorkspaceStore.silentMicrophoneRecordingMessage)"
+    )
+  }
+
+  func testDigitalSilenceIsToldApartFromSignalAndUnreadableAudio() throws {
+    let root = FileManager.default.temporaryDirectory
+      .appendingPathComponent("org2-workspace-digital-silence-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let silent = root.appendingPathComponent("silent.wav")
+    let quiet = root.appendingPathComponent("quiet.wav")
+    let unreadable = root.appendingPathComponent("unreadable.wav")
+    try writeWAV(to: silent, amplitude: 0)
+    try writeWAV(to: quiet, amplitude: 0.001)
+    try Data("not audio".utf8).write(to: unreadable)
+
+    XCTAssertTrue(MeetingArtifactWriter.audioIsDigitalSilence(at: silent))
+    XCTAssertFalse(MeetingArtifactWriter.audioIsDigitalSilence(at: quiet))
+    XCTAssertFalse(MeetingArtifactWriter.audioIsDigitalSilence(at: unreadable))
   }
 
   @MainActor
@@ -24836,6 +25040,26 @@ final class Org2ModelsTests: XCTestCase {
       try await Task.sleep(nanoseconds: 20_000_000)
     }
     XCTAssertTrue(condition())
+  }
+
+  private func writeWAV(to url: URL, amplitude: Float) throws {
+    let settings: [String: Any] = [
+      AVFormatIDKey: Int(kAudioFormatLinearPCM),
+      AVSampleRateKey: 16_000,
+      AVNumberOfChannelsKey: 1,
+      AVLinearPCMBitDepthKey: 16,
+      AVLinearPCMIsFloatKey: false,
+      AVLinearPCMIsBigEndianKey: false
+    ]
+    let file = try AVAudioFile(forWriting: url, settings: settings)
+    let format = AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1)!
+    let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 8_000)!
+    buffer.frameLength = 8_000
+    let samples = try XCTUnwrap(buffer.floatChannelData?[0])
+    for index in 0..<8_000 {
+      samples[index] = amplitude * sin(Float(index) * 0.2)
+    }
+    try file.write(from: buffer)
   }
 
   private func writeSilentM4A(to url: URL) throws {

@@ -1029,6 +1029,34 @@ public enum MeetingArtifactWriter {
     return seconds
   }
 
+  /// True when a readable recording contains no signal at all. A dead input,
+  /// such as a built-in microphone behind a closed lid, records exact zeros;
+  /// a quiet room never does.
+  public static func audioIsDigitalSilence(at url: URL) -> Bool {
+    guard let audioFile = try? AVAudioFile(forReading: url), audioFile.length > 0 else {
+      return false
+    }
+    let capacity: AVAudioFrameCount = 65_536
+    guard let buffer = AVAudioPCMBuffer(pcmFormat: audioFile.processingFormat, frameCapacity: capacity),
+          buffer.floatChannelData != nil
+    else {
+      return false
+    }
+    while audioFile.framePosition < audioFile.length {
+      do {
+        try audioFile.read(into: buffer, frameCount: capacity)
+      } catch {
+        return false
+      }
+      guard buffer.frameLength > 0, let channels = buffer.floatChannelData else { break }
+      for channel in 0..<Int(buffer.format.channelCount) {
+        let samples = UnsafeBufferPointer(start: channels[channel], count: Int(buffer.frameLength))
+        if samples.contains(where: { $0 != 0 }) { return false }
+      }
+    }
+    return true
+  }
+
   public static func isoTimestamp(_ date: Date) -> String {
     let formatter = ISO8601DateFormatter()
     formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -1110,9 +1138,9 @@ public enum MeetingTranscriptionProvider: String, CaseIterable, Identifiable, Se
 
   public var serializesMeetingSources: Bool {
     switch self {
-    case .localWhisper, .customCommand:
+    case .localWhisper, .customCommand, .fluidVoice:
       true
-    case .automatic, .fluidVoice, .macOSSpeech:
+    case .automatic, .macOSSpeech:
       false
     }
   }
@@ -1290,17 +1318,23 @@ public enum FluidVoiceTranscriberError: LocalizedError {
 public struct FluidVoiceTranscriber: Sendable {
   public static let maximumChunkDuration: TimeInterval = 285
   public static let chunkOverlap: TimeInterval = 1
+  public static let busyRetryInterval: TimeInterval = 3
+  public static let busyRetryLimit: TimeInterval = 300
 
   public let endpoint: URL
   private let session: URLSession
   private let maximumChunkDuration: TimeInterval
   private let chunkOverlap: TimeInterval
+  private let busyRetryInterval: TimeInterval
+  private let busyRetryLimit: TimeInterval
 
   public init(
     endpoint rawEndpoint: String = MeetingTranscriptionConfiguration.defaultFluidVoiceEndpoint,
     session: URLSession = .shared,
     maximumChunkDuration: TimeInterval = Self.maximumChunkDuration,
-    chunkOverlap: TimeInterval = Self.chunkOverlap
+    chunkOverlap: TimeInterval = Self.chunkOverlap,
+    busyRetryInterval: TimeInterval = Self.busyRetryInterval,
+    busyRetryLimit: TimeInterval = Self.busyRetryLimit
   ) throws {
     guard let endpoint = Self.normalizedEndpoint(rawEndpoint) else {
       throw FluidVoiceTranscriberError.invalidEndpoint
@@ -1312,6 +1346,8 @@ public struct FluidVoiceTranscriber: Sendable {
     self.session = session
     self.maximumChunkDuration = maximumChunkDuration
     self.chunkOverlap = max(0, min(chunkOverlap, maximumChunkDuration / 4))
+    self.busyRetryInterval = max(0, busyRetryInterval)
+    self.busyRetryLimit = max(0, busyRetryLimit)
   }
 
   public func healthDescription() async throws -> String {
@@ -1385,7 +1421,27 @@ public struct FluidVoiceTranscriber: Sendable {
     return mergedWords.joined(separator: " ")
   }
 
+  /// Fluid Voice runs one speech job at a time and refuses a file while a
+  /// dictation, another file, or a model operation is active. Those refusals
+  /// clear on their own, so wait for them instead of failing the meeting.
+  public static func isBusyRejection(_ message: String) -> Bool {
+    let normalized = message.lowercased()
+    return normalized.contains("wait for") || normalized.contains("busy")
+  }
+
   private func transcribeFile(at audioURL: URL) async throws -> TranscriptionResponse {
+    let deadline = Date().addingTimeInterval(busyRetryLimit)
+    while true {
+      do {
+        return try await requestTranscription(of: audioURL)
+      } catch let FluidVoiceTranscriberError.rejected(message)
+        where Self.isBusyRejection(message) && Date() < deadline {
+        try await Task.sleep(nanoseconds: UInt64(busyRetryInterval * 1_000_000_000))
+      }
+    }
+  }
+
+  private func requestTranscription(of audioURL: URL) async throws -> TranscriptionResponse {
     let url = endpoint.appendingPathComponent("v1/transcribe")
     var request = URLRequest(url: url)
     request.httpMethod = "POST"
