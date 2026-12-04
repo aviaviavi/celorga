@@ -150,6 +150,26 @@ try {
   assert.match(subtree.html, /<h1>Research findings<\/h1>/);
   assert.doesNotMatch(subtree.html, /Document preface|<header class="org2-document-header"/);
 
+  // Share previews: published pages carry description, Open Graph, and
+  // Twitter card tags taken from the page's own title and description.
+  assert.equal((html.match(/<meta name="description"/g) || []).length, 1);
+  assert.match(html, /<meta name="description" content="A disclosure-safe market brief\." \/>/);
+  assert.match(html, /<meta property="og:type" content="article" \/>/);
+  assert.match(html, /<meta property="og:title" content="Quantum Sensing Brief" \/>/);
+  assert.match(html, /<meta property="og:description" content="A disclosure-safe market brief\." \/>/);
+  assert.match(html, /<meta name="twitter:card" content="summary" \/>/);
+  assert.match(html, /<meta name="twitter:title" content="Quantum Sensing Brief" \/>/);
+  assert.match(subtree.html, /<meta property="og:title" content="Research findings" \/>/);
+  assert.match(subtree.html, /<meta name="description" content="The cited market is growing\. Internal source External source/);
+  assert.match(subtree.html, /<meta property="og:description" content="The cited market is growing\./);
+  assert.doesNotMatch(subtree.html, new RegExp(`(og|twitter):[^>]*(${privateId}|${secretValue})`));
+  const quotedOg = preparePublishedDocument({
+    sourceText: `#+TITLE: Tom & "Jerry" <Notes>\n\nFirst ${"word ".repeat(80)}end.\n`,
+  });
+  assert.match(quotedOg.html, /<meta property="og:title" content="Tom &amp; &quot;Jerry&quot; &lt;Notes&gt;" \/>/);
+  const quotedDescription = quotedOg.html.match(/<meta property="og:description" content="([^"]*)" \/>/)?.[1] || "";
+  assert.ok(quotedDescription.length <= 200 && quotedDescription.endsWith("…"), quotedDescription);
+
   const chartSource = `#+TITLE: Published Dashboard
 * Dashboard
 #+name: growth_chart

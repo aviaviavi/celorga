@@ -797,6 +797,74 @@ function firstDocumentTitle(doc: DocumentNode): string {
   return "Celorga Document";
 }
 
+function documentKeywordValue(doc: DocumentNode, keyword: string): string {
+  for (const node of doc.children) {
+    if (node.type === "KeywordLine" && String(node.keyRaw || "").trim().toUpperCase() === keyword) {
+      const value = String(node.valueRaw || "").replace(/\s+/g, " ").trim();
+      if (value) return value;
+    }
+  }
+  return "";
+}
+
+function firstParagraphPlainText(nodes: Node[]): string {
+  for (const node of nodes) {
+    if (node.type === "Paragraph") {
+      const text = inlinePlainText(
+        node.children.filter((child) => !(child.type === "Link" && /^data:image\//i.test(child.targetRaw) && !child.descriptionRaw)),
+      ).replace(/\s+/g, " ").trim();
+      if (text) return text;
+    } else if (node.type === "Headline") {
+      const text = firstParagraphPlainText(node.children);
+      if (text) return text;
+    }
+  }
+  return "";
+}
+
+function truncateMetadataText(value: string, maxLength: number): string {
+  const normalized = String(value || "").replace(/\s+/g, " ").trim();
+  if (normalized.length <= maxLength) return normalized;
+  const shortened = normalized.slice(0, Math.max(0, maxLength - 1));
+  const lastSpace = shortened.lastIndexOf(" ");
+  return `${(lastSpace > maxLength * 0.6 ? shortened.slice(0, lastSpace) : shortened).trim()}…`;
+}
+
+function escapeHeadAttribute(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/`/g, "&#96;");
+}
+
+/**
+ * Share-preview metadata (description, Open Graph, and Twitter card tags) for
+ * a published page, built only from the sanitized document so it discloses
+ * nothing the page body does not. A document `#+DESCRIPTION:` already renders
+ * its own `<meta name="description">`, so only the fallback adds one.
+ */
+function sharePreviewHeadIncludes(doc: DocumentNode, title: string): string[] {
+  const keywordDescription = documentKeywordValue(doc, "DESCRIPTION");
+  const description = truncateMetadataText(
+    keywordDescription || documentKeywordValue(doc, "SUBTITLE") || firstParagraphPlainText(doc.children),
+    200,
+  );
+  const language = documentKeywordValue(doc, "LANGUAGE");
+  const locale = /^[a-z]{2,3}(?:[-_][A-Za-z]{2})?$/.test(language) ? language.replace("-", "_") : "";
+  return [
+    description && !keywordDescription ? `<meta name="description" content="${escapeHeadAttribute(description)}" />` : "",
+    '<meta property="og:type" content="article" />',
+    `<meta property="og:title" content="${escapeHeadAttribute(title)}" />`,
+    description ? `<meta property="og:description" content="${escapeHeadAttribute(description)}" />` : "",
+    locale ? `<meta property="og:locale" content="${escapeHeadAttribute(locale)}" />` : "",
+    '<meta name="twitter:card" content="summary" />',
+    `<meta name="twitter:title" content="${escapeHeadAttribute(title)}" />`,
+    description ? `<meta name="twitter:description" content="${escapeHeadAttribute(description)}" />` : "",
+  ].filter(Boolean);
+}
+
 function disclosureHeadIncludes(allowIndexing: boolean): string[] {
   const indexing = allowIndexing ? "index, follow" : "noindex, nofollow, noarchive";
   return [
@@ -861,7 +929,10 @@ export function preparePublishedDocument(options: PreparePublishedDocumentOption
     includeToc: false,
     includeHeadlineNumbers: false,
     includeDocumentHeader: selected.selection === "document",
-    headIncludes: disclosureHeadIncludes(options.allowIndexing === true),
+    headIncludes: [
+      ...disclosureHeadIncludes(options.allowIndexing === true),
+      ...sharePreviewHeadIncludes(document, title),
+    ],
     profile: "publish",
     charts,
   });
