@@ -43,7 +43,11 @@ permissions:
 jobs:
   interaction-performance:
     runs-on: macos-15
-    timeout-minutes: 45
+    # A healthy run builds the package twice (debug for correctness, release
+    # for performance) and takes about 44 minutes, so a 45-minute cap cancelled
+    # passing runs mid-compile. This is a hang guard; the timing gates live in
+    # the tests themselves.
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v6
 
