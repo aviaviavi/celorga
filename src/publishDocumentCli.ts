@@ -27,14 +27,20 @@ import {
   BUCKET_SECRET_ACCESS_KEY_ENV,
   bucketObjectKey,
   bucketPublicUrl,
+  bucketRestrictedAccess,
   checkBucketTarget,
+  describeBucketAccess,
   normalizeBucketTarget,
   publishArtifactToBucket,
+  readBucketLinkAccess,
   revokeBucketPublication,
+  setBucketLinkAccess,
   validateBucketObjectId,
+  type BucketAccess,
   type BucketCredentials,
   type BucketTarget,
 } from "./publishBucket.js";
+import { BUCKET_GATE_DEPLOY_USAGE, runPublishBucketDeployGate } from "./bucketGateDeploy.js";
 
 type PublishDestination = "web" | "beamer-pdf" | "bucket" | GoogleWorkspaceDestination;
 type OutputFormat = "text" | "json";
@@ -66,12 +72,16 @@ type BucketArguments = {
   publicBaseUrl?: string;
   keyPrefix?: string;
   objectId?: string;
+  allow: string[];
+  makePublic: boolean;
   accessKeyEnv: string;
   secretKeyEnv: string;
 };
 
-const BUCKET_USAGE = `  celorga publish document --file FILE --to bucket --endpoint URL [--bucket NAME] --public-base-url URL [--region auto] [--key-prefix p/] [--pdf-file FILE.pdf] [--line N] [--apply] [--format text|json]
-  celorga publish document --file FILE --to bucket ... --object-id ID --replace-existing [--apply]
+const BUCKET_USAGE = `  celorga publish document --file FILE --to bucket --endpoint URL [--bucket NAME] --public-base-url URL [--region auto] [--key-prefix p/] [--allow EMAIL|@DOMAIN ...] [--pdf-file FILE.pdf] [--line N] [--apply] [--format text|json]
+  celorga publish document --file FILE --to bucket ... --object-id ID --replace-existing [--allow EMAIL|@DOMAIN ... | --public] [--apply]
+  celorga publish bucket access show --endpoint URL [--bucket NAME] --public-base-url URL --object-id ID [--format text|json]
+  celorga publish bucket access set --endpoint URL [--bucket NAME] --public-base-url URL --object-id ID (--allow EMAIL|@DOMAIN ... | --public) [--apply] [--format text|json]
   celorga publish bucket check --endpoint URL [--bucket NAME] --public-base-url URL [--region auto] [--key-prefix p/] [--apply] [--format text|json]
   celorga publish bucket revoke --endpoint URL [--bucket NAME] --public-base-url URL --object-id ID [--region auto] [--key-prefix p/] [--apply] [--format text|json]`;
 
@@ -88,6 +98,11 @@ function parseBucketOption(args: string[], index: number, bucket: BucketArgument
     bucket.keyPrefix = value;
   }
   else if (argument === "--object-id") bucket.objectId = validateBucketObjectId(requiredValue(args, index, argument));
+  else if (argument === "--allow") bucket.allow.push(requiredValue(args, index, argument));
+  else if (argument === "--public") {
+    bucket.makePublic = true;
+    return index;
+  }
   else if (argument === "--access-key-env") bucket.accessKeyEnv = requiredValue(args, index, argument);
   else if (argument === "--secret-key-env") bucket.secretKeyEnv = requiredValue(args, index, argument);
   else return undefined;
@@ -120,7 +135,14 @@ function bucketCredentials(bucket: BucketArguments): BucketCredentials {
 }
 
 function newBucketArguments(): BucketArguments {
-  return { accessKeyEnv: BUCKET_ACCESS_KEY_ID_ENV, secretKeyEnv: BUCKET_SECRET_ACCESS_KEY_ENV };
+  return { allow: [], makePublic: false, accessKeyEnv: BUCKET_ACCESS_KEY_ID_ENV, secretKeyEnv: BUCKET_SECRET_ACCESS_KEY_ENV };
+}
+
+/** The access requested on the command line; undefined keeps the current access (public for a new link). */
+function requestedBucketAccess(bucket: BucketArguments): BucketAccess | undefined {
+  if (bucket.allow.length && bucket.makePublic) throw new Error("--allow and --public cannot be combined");
+  if (bucket.makePublic) return { kind: "public" };
+  return bucket.allow.length ? bucketRestrictedAccess(bucket.allow) : undefined;
 }
 
 function googleDestinationLabel(destination: GoogleWorkspaceDestination): string {
@@ -154,7 +176,11 @@ environment variable named by --access-token-env), never from an argument.
 Bucket destinations are S3-compatible storage you own, such as Cloudflare R2
 or Amazon S3. Keys are read from ${BUCKET_ACCESS_KEY_ID_ENV} and
 ${BUCKET_SECRET_ACCESS_KEY_ENV} (or --access-key-env/--secret-key-env).
-Each link is an unguessable object ID; revoking deletes the object.`);
+Each link is an unguessable object ID; revoking deletes the object.
+--allow restricts a link to Google accounts (alice@example.com) or Google
+Workspace domains (@example.org). It requires a Celorga gate at the public
+base URL (see celorga publish bucket deploy-gate) and is refused otherwise.
+Replacing a link keeps its current access unless --allow or --public is given.`);
   process.exit(exitCode);
 }
 
@@ -231,7 +257,9 @@ function parseArguments(args: string[]): PublishDocumentArguments {
     if (documentId || folderId || expectedVersion) throw new Error("Google Drive options require a Google destination");
     if (bucket.objectId && !replaceExisting) throw new Error("updating --object-id requires --replace-existing");
     if (!bucket.objectId && replaceExisting) throw new Error("--replace-existing requires --object-id for bucket publishing");
+    if (!bucket.objectId && bucket.makePublic) throw new Error("--public only applies when replacing a link; new links are public unless --allow is given");
     bucketTarget(bucket);
+    requestedBucketAccess(bucket);
   } else if (destination === "web") {
     if (!outDir) throw new Error("web publishing requires --out-dir DIR");
     if (outFile || pdfFile) throw new Error("--out-file and --pdf-file do not apply to --to web");
@@ -341,6 +369,8 @@ function printTextPreview(
     const action = arguments_.bucket?.objectId ? "replace" : "new link in";
     console.log(`destination: ${action} bucket ${String(destination.bucket)} (${String(destination.mediaType)})`);
     if (destination.url) console.log(`url: ${String(destination.url)}`);
+    const access = destination.access as (BucketAccess & { description?: string }) | { kind: "unchanged"; description: string } | undefined;
+    if (access) console.log(`access: ${access.kind === "unchanged" ? access.description : describeBucketAccess(access as BucketAccess)}`);
   } else if (arguments_.destination === "beamer-pdf") {
     console.log(`destination: Beamer PDF at ${String(destination.outFile || arguments_.outFile)}`);
   } else if (arguments_.documentId) {
@@ -366,6 +396,7 @@ export async function runPublishDocumentCommand(args: string[]): Promise<boolean
     const pdfBytes = arguments_.pdfFile ? readPdfArtifact(arguments_.pdfFile) : undefined;
     const mediaType = pdfBytes ? PDF_MEDIA_TYPE : "text/html";
     const body = pdfBytes ?? Buffer.from(prepared.publication.html, "utf8");
+    const access = requestedBucketAccess(bucket);
     if (arguments_.apply) {
       destination = await publishArtifactToBucket({
         target,
@@ -373,6 +404,7 @@ export async function runPublishDocumentCommand(args: string[]): Promise<boolean
         objectId: bucket.objectId,
         body,
         mediaType,
+        access,
       });
     } else {
       const key = bucket.objectId ? bucketObjectKey(target, bucket.objectId, mediaType) : undefined;
@@ -387,7 +419,14 @@ export async function runPublishDocumentCommand(args: string[]): Promise<boolean
         endpoint: target.endpoint,
         publicBaseUrl: target.publicBaseUrl,
         cacheControl: BUCKET_CACHE_CONTROL,
-        access: "anyone with the unguessable link; revoke by deleting the object",
+        access: access
+          ? { ...access, description: describeBucketAccess(access) }
+          : bucket.objectId
+            ? { kind: "unchanged", description: "keeps the link's current access" }
+            : { kind: "public", description: "anyone with the unguessable link; revoke by deleting the object" },
+        ...(access?.kind === "restricted"
+          ? { requiresGate: "a Celorga gate must answer at the public base URL; checked before upload when applying" }
+          : {}),
       };
     }
   } else if (arguments_.destination === "web") {
@@ -507,9 +546,11 @@ export async function runPublishDocumentCommand(args: string[]): Promise<boolean
 /** `celorga publish bucket check|revoke`: verify a bucket target or delete a link's objects. */
 export async function runPublishBucketCommand(args: string[]): Promise<boolean> {
   if (args[0] !== "publish" || args[1] !== "bucket") return false;
+  if (args[2] === "access") return runPublishBucketAccess(args);
+  if (args[2] === "deploy-gate") return runPublishBucketDeployGate(args);
   const action = args[2];
   if (args.includes("--help") || args.includes("-h") || (action !== "check" && action !== "revoke")) {
-    console.error(`Usage:\n${BUCKET_USAGE}\n\ncheck uploads a probe, reads it through --public-base-url, and deletes it.\nrevoke deletes every artifact stored for --object-id. Both preview by default.`);
+    console.error(`Usage:\n${BUCKET_USAGE}\n${BUCKET_GATE_DEPLOY_USAGE}\n\ncheck uploads a probe, reads it through --public-base-url, and deletes it; with a Celorga gate in front it also\nconfirms that a restricted probe asks for sign-in. revoke deletes every artifact stored for --object-id.\naccess show reads who can open a link; access set changes it without changing the URL. Commands preview by default.`);
     process.exit(action === undefined || args.includes("--help") || args.includes("-h") ? 0 : 1);
   }
   const bucket = newBucketArguments();
@@ -531,6 +572,7 @@ export async function runPublishBucketCommand(args: string[]): Promise<boolean> 
     } else throw new Error(`Unknown publish bucket option: ${argument}`);
   }
   const target = bucketTarget(bucket);
+  if (bucket.allow.length || bucket.makePublic) throw new Error(`--allow and --public do not apply to publish bucket ${action}`);
   if (action === "revoke" && !bucket.objectId) throw new Error("publish bucket revoke requires --object-id ID");
   if (action === "check" && bucket.objectId) throw new Error("--object-id does not apply to publish bucket check");
 
@@ -564,10 +606,92 @@ export async function runPublishBucketCommand(args: string[]): Promise<boolean> 
   } else if (action === "check") {
     console.log(`bucket ${target.bucket}: writable`);
     console.log(result.publiclyReadable ? `public URL: readable (${target.publicBaseUrl})` : `public URL: NOT readable. ${String(result.detail || "")}`);
+    const gate = result.gate as { detected: boolean; signIn?: boolean; enforcesAllowList?: boolean } | undefined;
+    if (!gate?.detected) console.log("gate: none (links are public; --allow is unavailable)");
+    else if (!gate.signIn) console.log("gate: found, but sign-in is NOT configured");
+    else console.log(gate.enforcesAllowList ? "gate: found; restricted links ask for sign-in" : "gate: found, but a restricted probe did NOT ask for sign-in");
   } else {
     console.log(`revoked: ${bucket.objectId}`);
   }
   // JSON callers read publiclyReadable; text mode signals a failed check by exit status.
-  if (apply && action === "check" && !result.publiclyReadable && format === "text") process.exitCode = 1;
+  if (apply && action === "check" && format === "text") {
+    const gate = result.gate as { detected: boolean; signIn?: boolean; enforcesAllowList?: boolean } | undefined;
+    if (!result.publiclyReadable || (gate?.detected && !(gate.signIn && gate.enforcesAllowList))) process.exitCode = 1;
+  }
+  return true;
+}
+
+/** `celorga publish bucket access show|set`: read or change who can open a link. */
+async function runPublishBucketAccess(args: string[]): Promise<boolean> {
+  const action = args[3];
+  if (args.includes("--help") || args.includes("-h") || (action !== "show" && action !== "set")) {
+    console.error(`Usage:\n${BUCKET_USAGE}\n\naccess show reads the allow-list stored with a link. access set replaces it (--allow) or\nremoves it (--public) without changing the content or URL; restricting requires a Celorga gate.`);
+    process.exit(action === undefined || args.includes("--help") || args.includes("-h") ? 0 : 1);
+  }
+  const bucket = newBucketArguments();
+  let apply = false;
+  let format: OutputFormat = "text";
+  for (let index = 4; index < args.length; index += 1) {
+    const next = parseBucketOption(args, index, bucket);
+    if (next !== undefined) {
+      index = next;
+      continue;
+    }
+    const argument = args[index];
+    if (argument === "--apply" && action === "set") apply = true;
+    else if (argument === "--json") format = "json";
+    else if (argument === "--format") {
+      const value = requiredValue(args, index++, argument);
+      if (value !== "text" && value !== "json") throw new Error("--format must be text or json");
+      format = value;
+    } else throw new Error(`Unknown publish bucket access option: ${argument}`);
+  }
+  const target = bucketTarget(bucket);
+  if (!bucket.objectId) throw new Error(`publish bucket access ${action} requires --object-id ID`);
+  const access = requestedBucketAccess(bucket);
+  if (action === "show" && access) throw new Error("--allow and --public apply to access set, not access show");
+  if (action === "set" && !access) throw new Error("publish bucket access set requires --allow EMAIL|@DOMAIN or --public");
+
+  const credentials = bucketCredentials(bucket);
+  let result: Record<string, unknown>;
+  if (action === "show") {
+    const current = await readBucketLinkAccess({ target, credentials, objectId: bucket.objectId });
+    if (!current) throw new Error(`No artifact is stored for object ${bucket.objectId}`);
+    result = { destination: "bucket", action: "access-show", objectId: bucket.objectId, ...current, description: describeBucketAccess(current.access) };
+  } else if (!apply) {
+    const current = await readBucketLinkAccess({ target, credentials, objectId: bucket.objectId });
+    if (!current) throw new Error(`No artifact is stored for object ${bucket.objectId}`);
+    result = {
+      destination: "bucket",
+      action: "access",
+      objectId: bucket.objectId,
+      key: current.key,
+      url: current.url,
+      previousAccess: current.access,
+      access,
+      ...(access!.kind === "restricted" ? { requiresGate: "checked before the change when applying" } : {}),
+    };
+  } else {
+    result = await setBucketLinkAccess({ target, credentials, objectId: bucket.objectId, access: access! });
+  }
+  const payload = {
+    $schema: "org2:publish-bucket-command-result:v1",
+    applied: action === "set" ? apply : false,
+    target: { endpoint: target.endpoint, bucket: target.bucket, region: target.region, publicBaseUrl: target.publicBaseUrl, keyPrefix: target.keyPrefix },
+    result,
+  };
+  if (format === "json") {
+    console.log(JSON.stringify(payload, null, 2));
+  } else if (action === "show") {
+    console.log(`object: ${bucket.objectId}`);
+    console.log(`url: ${String(result.url)}`);
+    console.log(`access: ${String(result.description)}`);
+  } else {
+    console.log(`${apply ? "changed" : "would change"} access for ${bucket.objectId}`);
+    console.log(`url: ${String(result.url)} (unchanged)`);
+    console.log(`from: ${describeBucketAccess(result.previousAccess as BucketAccess)}`);
+    console.log(`to: ${describeBucketAccess(access!)}`);
+    if (!apply) console.log("preview only; pass --apply to change it");
+  }
   return true;
 }

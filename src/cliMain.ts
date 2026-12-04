@@ -9462,8 +9462,10 @@ Export / publish:
   celorga publish document --file FILE --to beamer-pdf --out-file FILE.pdf [--line N] [--apply]
   celorga publish document --file FILE --to google-docs|google-slides|google-sheets [--folder-id ID] [--apply]
   celorga publish document --file FILE --to google-drive-pdf --pdf-file FILE.pdf [--folder-id ID] [--apply]
-  celorga publish document --file FILE --to bucket --endpoint URL --public-base-url URL [--apply]
+  celorga publish document --file FILE --to bucket --endpoint URL --public-base-url URL [--allow EMAIL|@DOMAIN ...] [--apply]
   celorga publish bucket check|revoke --endpoint URL --public-base-url URL [--object-id ID] [--apply]
+  celorga publish bucket access show|set --endpoint URL --public-base-url URL --object-id ID [--allow ...|--public] [--apply]
+  celorga publish bucket deploy-gate --account-id ID --bucket NAME --hostname HOST --google-client-id ID [--apply]
   celorga publish [PROJECT] [--config PATH] [--preview]
 
 Canvas:
@@ -9735,8 +9737,10 @@ Usage:
   celorga publish document --file FILE --to beamer-pdf --out-file FILE.pdf [--line N] [--apply]
   celorga publish document --file FILE --to google-docs|google-slides|google-sheets [--folder-id ID] [--apply]
   celorga publish document --file FILE --to google-drive-pdf --pdf-file FILE.pdf [--folder-id ID] [--apply]
-  celorga publish document --file FILE --to bucket --endpoint URL --public-base-url URL [--apply]
+  celorga publish document --file FILE --to bucket --endpoint URL --public-base-url URL [--allow EMAIL|@DOMAIN ...] [--apply]
   celorga publish bucket check|revoke --endpoint URL --public-base-url URL [--object-id ID] [--apply]
+  celorga publish bucket access show|set --endpoint URL --public-base-url URL --object-id ID [--allow ...|--public] [--apply]
+  celorga publish bucket deploy-gate --account-id ID --bucket NAME --hostname HOST --google-client-id ID [--apply]
 
 Flags:
   --config PATH   Publish config file

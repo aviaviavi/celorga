@@ -1,4 +1,12 @@
 import crypto from "node:crypto";
+import {
+  GATE_ALLOW_METADATA_KEY,
+  GATE_ID,
+  GATE_INFO_PATH,
+  GATE_PROTOCOL_VERSION,
+  formatGateAllowList,
+  parseGateAllowList,
+} from "./bucketGate.js";
 
 /**
  * Public links in a user-owned S3-compatible bucket (Cloudflare R2, Amazon S3,
@@ -14,6 +22,9 @@ export const BUCKET_MAX_ARTIFACT_BYTES = 100 * 1024 * 1024;
 export const BUCKET_CACHE_CONTROL = "no-store, max-age=0";
 export const BUCKET_ACCESS_KEY_ID_ENV = "CELORGA_BUCKET_ACCESS_KEY_ID";
 export const BUCKET_SECRET_ACCESS_KEY_ENV = "CELORGA_BUCKET_SECRET_ACCESS_KEY";
+/** S3 user metadata is limited to 2 KB per object; leave room for the header name. */
+export const BUCKET_MAX_ALLOW_LIST_BYTES = 1800;
+const METADATA_HEADER_PREFIX = "x-amz-meta-";
 
 const ARTIFACT_FILE_NAMES: Record<string, string> = {
   "text/html": "index.html",
@@ -218,18 +229,14 @@ export async function putBucketObject(
   body: Uint8Array,
   mediaType: string,
   fetchImpl: BucketFetch = defaultFetch,
+  metadata: Record<string, string> = {},
 ): Promise<{ key: string; etag?: string }> {
   if (body.byteLength > BUCKET_MAX_ARTIFACT_BYTES) throw new Error(`Bucket artifacts are limited to ${BUCKET_MAX_ARTIFACT_BYTES} bytes`);
   const url = bucketObjectUrl(target, key);
-  const fileName = key.slice(key.lastIndexOf("/") + 1);
   const headers = signS3Request({
     method: "PUT",
     url,
-    headers: {
-      "cache-control": BUCKET_CACHE_CONTROL,
-      "content-disposition": `inline; filename="${fileName}"`,
-      "content-type": mediaType === "text/html" ? "text/html; charset=utf-8" : mediaType,
-    },
+    headers: { ...artifactHeaders(key, mediaType), ...metadataHeaders(metadata) },
     payloadHash: sha256Hex(body),
     credentials,
     region: target.region,
@@ -239,6 +246,205 @@ export async function putBucketObject(
   await response.arrayBuffer().catch(() => undefined);
   const etag = response.headers.get("etag")?.replace(/"/g, "") || undefined;
   return { key, ...(etag ? { etag } : {}) };
+}
+
+function storedContentType(mediaType: string): string {
+  return mediaType === "text/html" ? "text/html; charset=utf-8" : mediaType;
+}
+
+function artifactHeaders(key: string, mediaType: string): Record<string, string> {
+  const fileName = key.slice(key.lastIndexOf("/") + 1);
+  return {
+    "cache-control": BUCKET_CACHE_CONTROL,
+    "content-disposition": `inline; filename="${fileName}"`,
+    "content-type": storedContentType(mediaType),
+  };
+}
+
+function metadataHeaders(metadata: Record<string, string>): Record<string, string> {
+  const headers: Record<string, string> = {};
+  for (const [name, value] of Object.entries(metadata)) {
+    if (!/^[a-z0-9-]+$/.test(name) || !/^[\x20-\x7e]*$/.test(value)) throw new Error(`Invalid bucket metadata: ${name}`);
+    headers[`${METADATA_HEADER_PREFIX}${name}`] = value;
+  }
+  return headers;
+}
+
+// ---------------------------------------------------------------------------
+// Access (enforced by a Celorga gate in front of the bucket)
+
+/** Who can open a link. Restricted links need a Celorga gate at the public base URL. */
+export type BucketAccess = { kind: "public" } | { kind: "restricted"; allow: string[] };
+
+/** Parses `--allow` values (each may hold several comma-separated entries) into a restricted access. */
+export function bucketRestrictedAccess(entries: string[]): BucketAccess {
+  const rules = parseGateAllowList(entries.join(","));
+  if (rules.length === 0) throw new Error("--allow needs at least one email address or @domain");
+  const allow = formatGateAllowList(rules);
+  if (Buffer.byteLength(allow) > BUCKET_MAX_ALLOW_LIST_BYTES) {
+    throw new Error(`The allow-list is longer than ${BUCKET_MAX_ALLOW_LIST_BYTES} bytes; use @domain entries for large groups`);
+  }
+  return { kind: "restricted", allow: rules.map((rule) => (rule.kind === "domain" ? `@${rule.domain}` : rule.email)) };
+}
+
+function accessMetadata(access: BucketAccess): Record<string, string> {
+  return access.kind === "restricted" ? { [GATE_ALLOW_METADATA_KEY]: access.allow.join(", ") } : {};
+}
+
+/** Reads access from stored metadata. A malformed list is reported as restricted to nobody, as the gate treats it. */
+export function bucketAccessFromMetadata(metadata: Record<string, string>): BucketAccess {
+  const raw = metadata[GATE_ALLOW_METADATA_KEY];
+  if (raw === undefined) return { kind: "public" };
+  try {
+    return { kind: "restricted", allow: parseGateAllowList(raw).map((rule) => (rule.kind === "domain" ? `@${rule.domain}` : rule.email)) };
+  } catch {
+    return { kind: "restricted", allow: [] };
+  }
+}
+
+export function describeBucketAccess(access: BucketAccess): string {
+  if (access.kind === "public") return "anyone with the link";
+  return access.allow.length ? `only ${access.allow.join(", ")} (Google sign-in)` : "nobody (the stored allow-list is invalid)";
+}
+
+export type BucketObjectHead = { key: string; contentType: string; metadata: Record<string, string>; bytes?: number; etag?: string };
+
+export async function headBucketObject(
+  target: BucketTarget,
+  credentials: BucketCredentials,
+  key: string,
+  fetchImpl: BucketFetch = defaultFetch,
+): Promise<BucketObjectHead | null> {
+  const url = bucketObjectUrl(target, key);
+  const headers = signS3Request({ method: "HEAD", url, payloadHash: sha256Hex(""), credentials, region: target.region });
+  const response = await fetchImpl(url, { method: "HEAD", headers });
+  await response.arrayBuffer().catch(() => undefined);
+  if (response.status === 404) return null;
+  if (!response.ok) throw await bucketError(response, "metadata read", credentials);
+  const metadata: Record<string, string> = {};
+  response.headers.forEach((value, name) => {
+    const lower = name.toLowerCase();
+    if (lower.startsWith(METADATA_HEADER_PREFIX)) metadata[lower.slice(METADATA_HEADER_PREFIX.length)] = value;
+  });
+  const length = Number(response.headers.get("content-length"));
+  const etag = response.headers.get("etag")?.replace(/"/g, "") || undefined;
+  return {
+    key,
+    contentType: response.headers.get("content-type") || "application/octet-stream",
+    metadata,
+    ...(Number.isFinite(length) && response.headers.has("content-length") ? { bytes: length } : {}),
+    ...(etag ? { etag } : {}),
+  };
+}
+
+/** Rewrites an object's metadata in place (S3 CopyObject onto itself), keeping its content and URL. */
+export async function replaceBucketObjectMetadata(
+  target: BucketTarget,
+  credentials: BucketCredentials,
+  key: string,
+  mediaType: string,
+  metadata: Record<string, string>,
+  fetchImpl: BucketFetch = defaultFetch,
+): Promise<void> {
+  const url = bucketObjectUrl(target, key);
+  const headers = signS3Request({
+    method: "PUT",
+    url,
+    headers: {
+      ...artifactHeaders(key, mediaType),
+      ...metadataHeaders(metadata),
+      "x-amz-copy-source": `/${encodeRfc3986(target.bucket)}/${encodeKey(key)}`,
+      "x-amz-metadata-directive": "REPLACE",
+    },
+    payloadHash: sha256Hex(""),
+    credentials,
+    region: target.region,
+  });
+  const response = await fetchImpl(url, { method: "PUT", headers });
+  if (!response.ok) throw await bucketError(response, "access change", credentials);
+  // CopyObject can answer 200 with an error document.
+  const body = await response.text().catch(() => "");
+  if (/<Error>/.test(body)) throw new Error(`Bucket access change failed: ${/<Code>([^<]*)<\/Code>/.exec(body)?.[1] ?? "unknown error"}`);
+}
+
+/** What `/_celorga/gate` reports. */
+export type BucketGateInfo = {
+  gate: string;
+  protocol: number;
+  allowMetadataKey: string;
+  defaultAccess: string;
+  keyPrefix: string;
+  providers: string[];
+  signIn: boolean;
+};
+
+function gateOrigin(target: BucketTarget): string {
+  return new URL(target.publicBaseUrl).origin;
+}
+
+/** Fetches the gate description at the public base URL, or null when no Celorga gate answers there. */
+export async function fetchBucketGateInfo(target: BucketTarget, fetchImpl: BucketFetch = defaultFetch): Promise<BucketGateInfo | null> {
+  let response: Response;
+  try {
+    response = await fetchImpl(`${gateOrigin(target)}${GATE_INFO_PATH}`, { method: "GET", headers: { accept: "application/json" } });
+  } catch {
+    return null;
+  }
+  if (!response.ok) {
+    await response.arrayBuffer().catch(() => undefined);
+    return null;
+  }
+  const info = (await response.json().catch(() => null)) as Partial<BucketGateInfo> | null;
+  if (!info || info.gate !== GATE_ID) return null;
+  return {
+    gate: info.gate,
+    protocol: Number(info.protocol),
+    allowMetadataKey: String(info.allowMetadataKey ?? ""),
+    defaultAccess: String(info.defaultAccess ?? ""),
+    keyPrefix: String(info.keyPrefix ?? ""),
+    providers: Array.isArray(info.providers) ? info.providers.map(String) : [],
+    signIn: info.signIn === true,
+  };
+}
+
+/**
+ * Refuses to restrict a link unless a compatible gate serves this bucket's
+ * keys at the public base URL. Without one, an allow-list would be stored but
+ * nobody would enforce it.
+ */
+export async function requireBucketGate(target: BucketTarget, fetchImpl: BucketFetch = defaultFetch): Promise<BucketGateInfo> {
+  const base = new URL(target.publicBaseUrl);
+  if (base.pathname !== "/" && base.pathname !== "") {
+    throw new Error(`Restricted links need a Celorga gate at the root of --public-base-url; ${target.publicBaseUrl} has a path`);
+  }
+  const info = await fetchBucketGateInfo(target, fetchImpl);
+  if (!info) {
+    throw new Error(
+      `No Celorga gate answers at ${gateOrigin(target)}${GATE_INFO_PATH}. Restricted links need one in front of the bucket ` +
+        "(see celorga publish bucket deploy-gate); without it the allow-list would not be enforced.",
+    );
+  }
+  if (info.protocol !== GATE_PROTOCOL_VERSION) throw new Error(`The gate speaks protocol ${info.protocol}; this Celorga supports ${GATE_PROTOCOL_VERSION}`);
+  if (info.allowMetadataKey !== GATE_ALLOW_METADATA_KEY) throw new Error(`The gate reads ${info.allowMetadataKey}, not ${GATE_ALLOW_METADATA_KEY}`);
+  if (!info.signIn) throw new Error("The gate is deployed but sign-in is not configured (Google client or session secret missing)");
+  if (!target.keyPrefix.startsWith(info.keyPrefix)) {
+    throw new Error(`The gate serves keys under "${info.keyPrefix}", but links are stored under "${target.keyPrefix}"`);
+  }
+  return info;
+}
+
+/**
+ * Confirms, from outside and without a session, that the link behaves as
+ * intended: a restricted link must ask for sign-in (401), a public one must load.
+ */
+export async function probeBucketLinkAccess(
+  url: string,
+  access: BucketAccess,
+  fetchImpl: BucketFetch = defaultFetch,
+): Promise<{ ok: boolean; status: number }> {
+  const response = await fetchImpl(url, { method: "GET", headers: { "cache-control": "no-cache" } });
+  await response.arrayBuffer().catch(() => undefined);
+  return { ok: access.kind === "restricted" ? response.status === 401 : response.ok, status: response.status };
 }
 
 export async function deleteBucketObject(
@@ -267,8 +473,25 @@ export type BucketPublishResult = {
   bucket: string;
   endpoint: string;
   cacheControl: string;
+  access: BucketAccess;
   etag?: string;
 };
+
+/** The access currently stored for a link, or null when it holds no artifact. */
+export async function readBucketLinkAccess(options: {
+  target: BucketTarget;
+  credentials: BucketCredentials;
+  objectId: string;
+  fetchImpl?: BucketFetch;
+}): Promise<{ key: string; mediaType: string; access: BucketAccess; url: string } | null> {
+  const objectId = validateBucketObjectId(options.objectId);
+  for (const mediaType of Object.keys(ARTIFACT_FILE_NAMES)) {
+    const key = bucketObjectKey(options.target, objectId, mediaType);
+    const head = await headBucketObject(options.target, options.credentials, key, options.fetchImpl);
+    if (head) return { key, mediaType, access: bucketAccessFromMetadata(head.metadata), url: bucketPublicUrl(options.target, key) };
+  }
+  return null;
+}
 
 export async function publishArtifactToBucket(options: {
   target: BucketTarget;
@@ -276,11 +499,29 @@ export async function publishArtifactToBucket(options: {
   objectId?: string | undefined;
   body: Uint8Array;
   mediaType: string;
+  /** Omitted: new links are public and replacements keep their current access. */
+  access?: BucketAccess | undefined;
   fetchImpl?: BucketFetch;
 }): Promise<BucketPublishResult> {
   const objectId = options.objectId ? validateBucketObjectId(options.objectId) : newBucketObjectId();
   const key = bucketObjectKey(options.target, objectId, options.mediaType);
-  const uploaded = await putBucketObject(options.target, options.credentials, key, options.body, options.mediaType, options.fetchImpl);
+  let access = options.access;
+  if (!access && options.objectId) {
+    // Replacing content must never quietly make a restricted link public.
+    const current = await readBucketLinkAccess({ target: options.target, credentials: options.credentials, objectId, fetchImpl: options.fetchImpl });
+    access = current?.access;
+  }
+  access ??= { kind: "public" };
+  if (access.kind === "restricted") await requireBucketGate(options.target, options.fetchImpl);
+  const uploaded = await putBucketObject(
+    options.target,
+    options.credentials,
+    key,
+    options.body,
+    options.mediaType,
+    options.fetchImpl,
+    accessMetadata(access),
+  );
   // A link keeps one artifact: replacing a web page with a PDF (or the
   // reverse) must not leave the other format reachable.
   for (const other of Object.keys(ARTIFACT_FILE_NAMES)) {
@@ -288,19 +529,67 @@ export async function publishArtifactToBucket(options: {
       await deleteBucketObject(options.target, options.credentials, bucketObjectKey(options.target, objectId, other), options.fetchImpl);
     }
   }
+  const url = bucketPublicUrl(options.target, key);
+  if (access.kind === "restricted") {
+    const probe = await probeBucketLinkAccess(url, access, options.fetchImpl);
+    if (!probe.ok) {
+      await deleteBucketObject(options.target, options.credentials, key, options.fetchImpl);
+      throw new Error(
+        `The link answered HTTP ${probe.status} without sign-in instead of asking viewers to sign in, so Celorga deleted it. ` +
+          "Check that the gate is bound to this bucket.",
+      );
+    }
+  }
   return {
     destination: "bucket",
     action: options.objectId ? "replace" : "create",
     objectId,
     key,
-    url: bucketPublicUrl(options.target, key),
+    url,
     mediaType: options.mediaType,
     bytes: options.body.byteLength,
     artifactHash: `sha256:${sha256Hex(options.body)}`,
     bucket: options.target.bucket,
     endpoint: options.target.endpoint,
     cacheControl: BUCKET_CACHE_CONTROL,
+    access,
     ...(uploaded.etag ? { etag: uploaded.etag } : {}),
+  };
+}
+
+/** Changes who can open an existing link without changing its content or URL. */
+export async function setBucketLinkAccess(options: {
+  target: BucketTarget;
+  credentials: BucketCredentials;
+  objectId: string;
+  access: BucketAccess;
+  fetchImpl?: BucketFetch;
+}): Promise<{ destination: "bucket"; action: "access"; objectId: string; key: string; url: string; previousAccess: BucketAccess; access: BucketAccess }> {
+  const current = await readBucketLinkAccess(options);
+  if (!current) throw new Error(`No artifact is stored for object ${options.objectId}`);
+  if (options.access.kind === "restricted") await requireBucketGate(options.target, options.fetchImpl);
+  await replaceBucketObjectMetadata(
+    options.target,
+    options.credentials,
+    current.key,
+    current.mediaType,
+    accessMetadata(options.access),
+    options.fetchImpl,
+  );
+  if (options.access.kind === "restricted") {
+    const probe = await probeBucketLinkAccess(current.url, options.access, options.fetchImpl);
+    if (!probe.ok) {
+      throw new Error(`The allow-list was stored, but the link answered HTTP ${probe.status} without sign-in. Check the gate before sharing it.`);
+    }
+  }
+  return {
+    destination: "bucket",
+    action: "access",
+    objectId: options.objectId,
+    key: current.key,
+    url: current.url,
+    previousAccess: current.access,
+    access: options.access,
   };
 }
 
@@ -325,7 +614,15 @@ export async function checkBucketTarget(options: {
   target: BucketTarget;
   credentials: BucketCredentials;
   fetchImpl?: BucketFetch;
-}): Promise<{ destination: "bucket"; writable: true; publiclyReadable: boolean; deleted: true; probeUrl: string; detail?: string }> {
+}): Promise<{
+  destination: "bucket";
+  writable: true;
+  publiclyReadable: boolean;
+  deleted: true;
+  probeUrl: string;
+  gate: { detected: false } | { detected: true; signIn: boolean; enforcesAllowList: boolean; info: BucketGateInfo };
+  detail?: string;
+}> {
   const fetchImpl = options.fetchImpl ?? defaultFetch;
   const key = `${options.target.keyPrefix}${newBucketObjectId()}/index.html`;
   const marker = `celorga-bucket-check ${newBucketObjectId()}`;
@@ -348,5 +645,22 @@ export async function checkBucketTarget(options: {
   } finally {
     await deleteBucketObject(options.target, options.credentials, key, fetchImpl);
   }
-  return { destination: "bucket", writable: true, publiclyReadable, deleted: true, probeUrl, ...(detail ? { detail } : {}) };
+  // With a gate in front, also prove that a restricted object asks for sign-in.
+  const info = await fetchBucketGateInfo(options.target, fetchImpl);
+  let gate: { detected: false } | { detected: true; signIn: boolean; enforcesAllowList: boolean; info: BucketGateInfo } = { detected: false };
+  if (info) {
+    const restrictedKey = `${options.target.keyPrefix}${newBucketObjectId()}/index.html`;
+    const restricted: BucketAccess = { kind: "restricted", allow: ["@celorga-check.invalid"] };
+    await putBucketObject(options.target, options.credentials, restrictedKey, body, "text/html", fetchImpl, accessMetadata(restricted));
+    let enforcesAllowList = false;
+    try {
+      enforcesAllowList = (await probeBucketLinkAccess(bucketPublicUrl(options.target, restrictedKey), restricted, fetchImpl)).ok;
+    } catch {
+      enforcesAllowList = false;
+    } finally {
+      await deleteBucketObject(options.target, options.credentials, restrictedKey, fetchImpl);
+    }
+    gate = { detected: true, signIn: info.signIn, enforcesAllowList, info };
+  }
+  return { destination: "bucket", writable: true, publiclyReadable, deleted: true, probeUrl, gate, ...(detail ? { detail } : {}) };
 }

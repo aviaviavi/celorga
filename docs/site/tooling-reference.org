@@ -1580,6 +1580,36 @@ CELORGA_BUCKET_ACCESS_KEY_ID="$KEY_ID" CELORGA_BUCKET_SECRET_ACCESS_KEY="$SECRET
   --public-base-url https://PUBLIC_BUCKET_HOST --apply --format json
 #+end_src
 
+*Restricted bucket links.* A bucket link is normally public to anyone who has it. To share a link only with particular Google accounts or Google Workspace domains, put a /Celorga gate/ in front of the bucket. The gate is a small Cloudflare Worker that runs in your own Cloudflare account. It reads the bucket through an R2 binding, so the bucket itself no longer needs public access, and it asks viewers to sign in with Google before it serves a restricted link. Celorga runs no service for this.
+
+Each link carries its own allow-list, stored as the object's =celorga-allow= metadata, for example =@example.org, alice@example.com=. An entry =@example.org= admits accounts in that Google Workspace domain: the gate checks Google's signed =hd= claim, not just the text of the email address, so a personal account can't pass for a Workspace one. An entry =alice@example.com= admits one verified Google account. The gate re-reads the list on every request, so changing or removing access applies on the viewer's next page load. Links without a list stay public, so existing links keep working through the gate. HTML is served in a content-security sandbox, so one artifact's scripts can't load other artifacts with the viewer's sign-in. The sign-in and "no access" pages never show the document's title or content.
+
+Set it up once:
+
+1. In Google Cloud (the project that holds Celorga's Drive client works), create an OAuth client of type /Web application/. The OAuth consent screen must be /External/ and /In production/, or only listed test users can sign in. The gate requests only =openid email profile=.
+2. Create a Cloudflare API token that can edit Workers scripts and custom domains, read zones, and read and edit R2 bucket settings. The gate's hostname must be in a zone in the same account.
+3. Deploy, previewing first without =--apply=. This uploads the Worker shipped with this Celorga version, binds it to the bucket, stores the Google client secret and a generated session-signing secret as Worker secrets, and attaches the hostname. Later runs update the Worker and keep both secrets unless you pass the client secret again or =--rotate-session-secret= (which signs everyone out). =--default-access restricted= makes objects without a list private instead of public. The command reports whether the bucket is still public through its =r2.dev= URL or an R2 custom domain, either of which bypasses the gate; =--disable-r2-dev= turns the =r2.dev= URL off once you no longer need existing =r2.dev= links.
+4. Add =https://docs.example.com/_celorga/auth/google/callback= (printed by the command) as an authorized redirect URI of the Web client.
+5. Use =https://docs.example.com= as the public base URL (=--public-base-url=, or *Settings → Sharing → Public Links*), and run =publish bucket check --apply=. With a gate it also uploads a restricted probe and confirms that it asks for sign-in.
+
+#+begin_src sh
+CLOUDFLARE_API_TOKEN="$TOKEN" CELORGA_GATE_GOOGLE_CLIENT_SECRET="$CLIENT_SECRET" \
+  celorga publish bucket deploy-gate --account-id ACCOUNT_ID --bucket BUCKET \
+  --hostname docs.example.com --google-client-id CLIENT_ID.apps.googleusercontent.com --apply
+#+end_src
+
+Then restrict links:
+
+#+begin_src sh
+celorga publish document --file reports/brief.org --to bucket --endpoint ... --public-base-url https://docs.example.com \
+  --allow @example.org --allow alice@example.com --apply
+celorga publish bucket access show --endpoint ... --public-base-url https://docs.example.com --object-id ID
+celorga publish bucket access set --endpoint ... --public-base-url https://docs.example.com --object-id ID --allow carol@example.com --apply
+celorga publish bucket access set --endpoint ... --public-base-url https://docs.example.com --object-id ID --public --apply
+#+end_src
+
+=--allow= takes one or more comma-separated entries and can repeat; the whole list must fit in about 1800 bytes, so use domain entries for large groups. Celorga refuses =--allow= unless a compatible gate with sign-in configured answers at the root of the public base URL (=GET /_celorga/gate=), because otherwise the list would be stored but not enforced. After uploading or changing a restricted link, Celorga requests it without signing in and expects the sign-in page. If the link loads instead, the gate isn't reading this bucket: Celorga deletes a new upload, or reports the problem for an access change, and fails. Replacing a link's content with =--object-id ID --replace-existing= keeps its current access unless =--allow= or =--public= is given, so republishing never makes a restricted link public by accident. =access set= rewrites only the object's metadata (an S3 copy onto itself), so the URL and content stay the same. Revoking still deletes the object. Viewer sessions are signed, =HttpOnly=, =Secure= cookies that last 12 hours by default (=--session-ttl SECONDS=); they record who the viewer is, never what they may open. Identities are recorded as =google:SUBJECT=, so other sign-in providers can be added later without changing allow-lists.
+
 Google Drive publishing uses one authorization and four formats:
 
 - =google-docs= renders deterministic DOCX and imports an editable Google Doc.
