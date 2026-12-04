@@ -72,6 +72,35 @@ The transcript artifact is also an Org document so it is searchable and easy for
 Transcript text...
 ```
 
+## Microphone selection
+
+The macOS default input is not always the microphone you are talking into. A
+docked laptop keeps naming its built-in microphone, which is switched off while
+the lid is closed, even though the call is using a USB microphone. Celorga
+therefore chooses the input itself for meeting recordings and AI chat
+dictation, in this order:
+
+1. the microphone chosen in **Settings → Meetings → Microphone**, when it is
+   connected;
+2. the microphone another app is already capturing from, which is normally the
+   call being recorded;
+3. the macOS default input;
+4. any other cabled microphone, then the built-in one.
+
+The built-in microphone is skipped while the lid is closed. Bluetooth headsets,
+an iPhone used as a microphone, and virtual audio devices are used only when
+one of the first three rules names them, because opening them has side effects:
+a headset drops to call-quality audio and an iPhone wakes up.
+
+A dead input delivers exact zeros, which a quiet room never does. If the chosen
+input delivers nothing for the first three seconds, or is unplugged, the
+recording moves to the next input and continues in the same file on one
+timeline. An input that has already delivered sound is kept through later
+silence, since that is usually a hardware mute; the exception is the built-in
+microphone when the lid is closed mid-recording. Hovering the level meter
+while recording shows the input in use. **Automatic** applies rules 2 to 4
+only.
+
 ## Local transcription
 
 Transcription works without external setup. Release builds include a native
@@ -88,12 +117,11 @@ The Mac app's **Settings → Meetings** tab selects and tests one of these provi
 5. **Custom Command** substitutes `{audio}` with the quoted local audio path, or appends the path, and reads transcript text from standard output.
 
 A microphone track that contains no signal at all is not sent to a speech
-engine. A dead input, such as a laptop's built-in microphone while the lid is
-closed, records exact zeros; Celorga names that in `:transcription_error:` and
-still transcribes the system-audio track. Choose a working input in macOS
-Sound settings before the next recording.
+engine. Celorga names that in `:transcription_error:` and still transcribes the
+system-audio track. This only happens when no connected input delivered sound;
+see [Microphone selection](#microphone-selection).
 
-The provider, endpoint, model path, language, and custom command are stored in
+The microphone choice, provider, endpoint, model path, language, and custom command are stored in
 the Mac app's local preferences rather than the corpus. The Fluid Voice endpoint
 is an advanced setting for installations using a non-default local port and is
 restricted to `localhost`, `127.0.0.1`, or `::1`; long-audio chunks remain temporary

@@ -1860,12 +1860,26 @@ struct MeetingsView: View {
 
 public struct MeetingTranscriptionSettingsView: View {
   @Environment(WorkspaceStore.self) private var store
+  @State private var connectedMicrophoneNames: [String] = []
 
   public init() {}
 
   public var body: some View {
     @Bindable var store = store
     VStack(alignment: .leading, spacing: 8) {
+      Picker("Microphone", selection: $store.meetingPreferredMicrophoneName) {
+        Text("Automatic").tag("")
+        ForEach(microphoneChoices, id: \.self) { name in
+          Text(connectedMicrophoneNames.contains(name) ? name : "\(name) (not connected)").tag(name)
+        }
+      }
+      .pickerStyle(.menu)
+
+      Text(Self.microphoneDetailText)
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+
       Picker("Provider", selection: $store.meetingTranscriptionProvider) {
         ForEach(MeetingTranscriptionProvider.allCases) { provider in
           Text(provider.label).tag(provider)
@@ -1945,6 +1959,26 @@ public struct MeetingTranscriptionSettingsView: View {
       guard store.meetingTranscriptionProvider == .fluidVoice else { return }
       await store.connectFluidVoice()
     }
+    .task {
+      connectedMicrophoneNames = await Task.detached(priority: .userInitiated) {
+        MeetingMicrophoneHardware.microphones().map(\.name)
+      }.value
+    }
+  }
+
+  static let microphoneDetailText =
+    "Automatic records the microphone your call is using, then the macOS input. "
+    + "A chosen microphone is used whenever it is connected. Either way, an input that delivers "
+    + "nothing, such as the built-in microphone behind a closed lid, is replaced by one that works."
+
+  /// Connected inputs, plus the saved choice while it is unplugged.
+  private var microphoneChoices: [String] {
+    var names: [String] = []
+    for name in connectedMicrophoneNames + [store.meetingPreferredMicrophoneName]
+    where !name.isEmpty && !names.contains(name) {
+      names.append(name)
+    }
+    return names
   }
 
   @ViewBuilder

@@ -1280,6 +1280,7 @@ extension WorkspaceStore {
     let audioURL = Self.aiChatVoiceNoteURL()
     do {
       activeAIChatDictationOrigin = origin
+      aiChatVoiceRecorder.preferredMicrophoneName = meetingPreferredMicrophoneName
       try await aiChatVoiceRecorder.startRecording(to: audioURL)
       activeAIChatVoiceNoteURL = audioURL
       isRecordingAIChatVoiceNote = true

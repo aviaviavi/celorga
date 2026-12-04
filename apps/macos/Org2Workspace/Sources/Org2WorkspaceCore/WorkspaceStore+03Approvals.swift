@@ -2121,6 +2121,7 @@ extension WorkspaceStore {
     // tear down any leftover ScreenCaptureKit stream and writer before
     // starting the microphone or creating the new system-audio artifact.
     await meetingSystemAudioRecorder.discardRecording()
+    meetingRecorder.preferredMicrophoneName = meetingPreferredMicrophoneName
     try await meetingRecorder.startRecording(to: paths.captureAudioURL)
     let systemAudioStartError: String?
     do {

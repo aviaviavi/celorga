@@ -2858,6 +2858,13 @@ public final class WorkspaceStore {
   public var meetingTranscriptionProvider: MeetingTranscriptionProvider = .automatic {
     didSet { persistMeetingTranscriptionValue(meetingTranscriptionProvider.rawValue, key: meetingTranscriptionProviderKey) }
   }
+  /// The microphone meeting recordings and dictation prefer. Empty lets
+  /// Celorga choose; see `MeetingMicrophoneSelector`.
+  public var meetingPreferredMicrophoneName = "" {
+    didSet { persistMeetingTranscriptionValue(meetingPreferredMicrophoneName, key: meetingPreferredMicrophoneNameKey) }
+  }
+  /// The input the current meeting recording is using.
+  public internal(set) var meetingMicrophoneName: String?
   public var fluidVoiceEndpointText = MeetingTranscriptionConfiguration.defaultFluidVoiceEndpoint {
     didSet { persistMeetingTranscriptionValue(fluidVoiceEndpointText, key: fluidVoiceEndpointKey) }
   }
@@ -3540,7 +3547,8 @@ public final class WorkspaceStore {
   public internal(set) var canNavigateForward = false
 
   public var meetingCaptureSourceText: String {
-    Self.meetingCaptureSourceSummary
+    guard isRecordingMeeting, let meetingMicrophoneName else { return Self.meetingCaptureSourceSummary }
+    return "Microphone: \(meetingMicrophoneName)"
   }
 
   public let cli: Org2CLI
@@ -3602,6 +3610,7 @@ public final class WorkspaceStore {
   let meetingReadyAutomationSettingsByCorpusKey = "Org2Workspace.meetingReadyAutomation.settingsByCorpus.v1"
   let meetingReadyAutomationDeliveriesByCorpusKey = "Org2Workspace.meetingReadyAutomation.deliveriesByCorpus.v1"
   private let meetingTranscriptionProviderKey = "Org2Workspace.meetingTranscription.provider.v1"
+  private let meetingPreferredMicrophoneNameKey = "Org2Workspace.meetingRecording.preferredMicrophoneName.v1"
   private let fluidVoiceEndpointKey = "Org2Workspace.meetingTranscription.fluidVoiceEndpoint.v1"
   private let customTranscriptionCommandKey = "Org2Workspace.meetingTranscription.customCommand.v1"
   private let whisperModelPathKey = "Org2Workspace.meetingTranscription.whisperModelPath.v1"
@@ -4505,6 +4514,7 @@ public final class WorkspaceStore {
       .flatMap(RenderedDocumentMargin.init(rawValue:)) ?? .standard
     meetingTranscriptionProvider = defaults.string(forKey: meetingTranscriptionProviderKey)
       .flatMap(MeetingTranscriptionProvider.init(rawValue:)) ?? .automatic
+    meetingPreferredMicrophoneName = defaults.string(forKey: meetingPreferredMicrophoneNameKey) ?? ""
     fluidVoiceEndpointText = defaults.string(forKey: fluidVoiceEndpointKey)
       ?? MeetingTranscriptionConfiguration.defaultFluidVoiceEndpoint
     customTranscriptionCommandText = defaults.string(forKey: customTranscriptionCommandKey) ?? ""

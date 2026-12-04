@@ -588,10 +588,16 @@ extension WorkspaceStore {
     meetingMeterTask?.cancel()
     meetingMeterTask = nil
     meetingInputMeterState.reset()
+    meetingMicrophoneName = nil
   }
 
   private func updateMeetingInputMeter(force: Bool = false) {
     let snapshot = meetingRecorder.inputMeterSnapshot
+    let microphoneName = meetingRecorder.microphoneName
+    if meetingMicrophoneName != microphoneName {
+      // A dead or unplugged input is replaced during the recording.
+      meetingMicrophoneName = microphoneName
+    }
     let systemSnapshot = meetingSystemAudioRecorder.inputMeterSnapshot
     if meetingSystemAudioRecorder.needsRecovery,
        let captureError = meetingSystemAudioRecorder.captureErrorDescription {
@@ -937,7 +943,7 @@ extension WorkspaceStore {
   }
 
   nonisolated static let silentMicrophoneRecordingMessage =
-    "The microphone recorded only silence. Check the input selected in macOS Sound settings; "
+    "The microphone recorded only silence. No connected input delivered sound; "
     + "a closed laptop lid turns off the built-in microphone."
 
   /// A dead input records exact zeros. Say so instead of sending the file to a

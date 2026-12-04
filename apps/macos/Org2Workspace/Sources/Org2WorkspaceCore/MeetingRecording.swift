@@ -2598,48 +2598,38 @@ public final class MeetingSystemAudioRecorder: NSObject, SCStreamOutput, SCStrea
 
 @MainActor
 public final class MeetingAudioRecorder {
-  private var recorder: AVAudioRecorder?
-  private var startedAt: Date?
+  private var capture: MeetingMicrophoneCapture?
+  private var isStarting = false
+
+  /// The microphone named in Settings. `nil` leaves the choice to
+  /// `MeetingMicrophoneSelector`.
+  public var preferredMicrophoneName: String?
 
   public init() {}
 
+  /// The input being recorded. It changes when a dead or unplugged input is
+  /// replaced during a recording.
+  public var microphoneName: String? {
+    capture?.microphone?.name
+  }
+
   public func startRecording(to audioURL: URL) async throws {
-    guard recorder == nil else { throw MeetingRecorderError.alreadyRecording }
+    guard capture == nil, !isStarting else { throw MeetingRecorderError.alreadyRecording }
+    isStarting = true
+    defer { isStarting = false }
     try await requestMicrophonePermission()
     try FileManager.default.createDirectory(
       at: audioURL.deletingLastPathComponent(),
       withIntermediateDirectories: true
     )
 
-    let settings: [String: Any] = [
-      AVFormatIDKey: Int(kAudioFormatLinearPCM),
-      AVSampleRateKey: 16_000,
-      AVNumberOfChannelsKey: 1,
-      AVLinearPCMBitDepthKey: 16,
-      AVLinearPCMIsFloatKey: false,
-      AVLinearPCMIsBigEndianKey: false
-    ]
-    let recorder = try AVAudioRecorder(url: audioURL, settings: settings)
-    recorder.isMeteringEnabled = true
-    recorder.prepareToRecord()
-    guard recorder.record() else {
-      throw MeetingRecorderError.startFailed
-    }
-    self.recorder = recorder
-    self.startedAt = Date()
+    let capture = MeetingMicrophoneCapture(audioURL: audioURL, preferredName: preferredMicrophoneName)
+    try await capture.start()
+    self.capture = capture
   }
 
   public var inputMeterSnapshot: MeetingInputMeterSnapshot {
-    guard let recorder else { return .silent }
-    recorder.updateMeters()
-    let averagePower = recorder.averagePower(forChannel: 0)
-    let peakPower = recorder.peakPower(forChannel: 0)
-    return MeetingInputMeterSnapshot(
-      averageLevel: Self.normalizedMeterLevel(fromDecibels: averagePower),
-      peakLevel: Self.normalizedMeterLevel(fromDecibels: peakPower),
-      averagePowerDecibels: averagePower,
-      peakPowerDecibels: peakPower
-    )
+    capture?.inputMeterSnapshot ?? .silent
   }
 
   nonisolated public static func normalizedMeterLevel(fromDecibels decibels: Float) -> Double {
@@ -2651,24 +2641,19 @@ public final class MeetingAudioRecorder {
   }
 
   public func stopRecording() throws -> TimeInterval {
-    guard let recorder else { throw MeetingRecorderError.notRecording }
-    let duration = recorder.currentTime
-    recorder.stop()
-    self.recorder = nil
-    self.startedAt = nil
-    return duration
+    guard let capture else { throw MeetingRecorderError.notRecording }
+    self.capture = nil
+    return capture.stop()
   }
 
   public func pauseRecording() throws {
-    guard let recorder else { throw MeetingRecorderError.notRecording }
-    recorder.pause()
+    guard let capture else { throw MeetingRecorderError.notRecording }
+    capture.pause()
   }
 
   public func resumeRecording() throws {
-    guard let recorder else { throw MeetingRecorderError.notRecording }
-    guard recorder.record() else {
-      throw MeetingRecorderError.startFailed
-    }
+    guard let capture else { throw MeetingRecorderError.notRecording }
+    try capture.resume()
   }
 
   private func requestMicrophonePermission() async throws {
@@ -2723,6 +2708,7 @@ public enum MeetingRecorderError: LocalizedError, Equatable {
   case alreadyRecording
   case notRecording
   case microphoneDenied
+  case noMicrophone
   case startFailed
 
   public var errorDescription: String? {
@@ -2733,6 +2719,8 @@ public enum MeetingRecorderError: LocalizedError, Equatable {
       "No meeting recording is active."
     case .microphoneDenied:
       "Microphone access is required to record meetings."
+    case .noMicrophone:
+      "No microphone is connected."
     case .startFailed:
       "Could not start the meeting recorder."
     }
