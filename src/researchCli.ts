@@ -31,7 +31,8 @@ bibliography.bib at the corpus root. A BibTeX file field links the key to its
 source.
 
 check lists unresolved keys and quotes that do not appear in their source,
-and exits 1 when it finds any. A quote is a #+begin_quote block cited inside
+and exits 1 when it finds any. Keys in notes with no bibliography can't be
+resolved; check says how many and still exits 0. A quote is a #+begin_quote block cited inside
 it or in the paragraph right after it, or a passage of five or more words in
 double quotes with a citation or file: link right after (or before) it, at
 most four words away. Sources are the cited
@@ -118,8 +119,13 @@ export async function runResearchCommand(args: string[]): Promise<void> {
         ];
         const unverifiable = report.quotes.filter((quote) => quote.status === "unverifiable");
         const summary = `${report.summary.citations} citations, ${report.summary.unresolvedKeys} unresolved keys; ${report.summary.quotes} quotes: ${report.summary.verified} verified, ${report.summary.mismatched} not found, ${report.summary.unverifiable} without a readable source.`;
+        // Keys in notes without a bibliography can't be resolved; say so rather than report no problems.
+        const keyCount = report.summary.uncheckedKeys;
+        const unchecked = keyCount
+          ? [`No bibliography found${report.bibliography.length ? " for some notes" : ""}; ${keyCount} citation ${keyCount === 1 ? "key was" : "keys were"} not checked. Add references.bib at the corpus root, set research.bibliography in celorga.json, or add #+BIBLIOGRAPHY: to the note.`]
+          : [];
         write({ ...report, citations: unresolved, quotes: [...mismatched, ...unverifiable] },
-          [...lines, ...unverifiable.map((quote) => `${relative(root, quote.file)}:${quote.line}: not checked: ${quote.message}`), summary].join("\n"), mode);
+          [...lines, ...unverifiable.map((quote) => `${relative(root, quote.file)}:${quote.line}: not checked: ${quote.message}`), ...unchecked, summary].join("\n"), mode);
         if (unresolved.length || mismatched.length) process.exitCode = 1;
         return;
       }

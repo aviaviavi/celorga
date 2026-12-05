@@ -399,15 +399,41 @@ export type NoteResearchFacts = {
   quotes: NoteQuote[];
   /** Keys a note names as its sources: citations plus :SOURCE_KEYS:. */
   sourceKeys: Set<string>;
-  /** Files the note links to with file: links. */
+  /** Files the note links to with file: links or names in :DERIVED_FROM:. */
   linkedFiles: Set<string>;
+  /** Files a :DERIVED_FROM: property names, resolved to absolute paths. */
+  derivedFrom: Set<string>;
   title: string;
   id?: string;
   tags: string[];
 };
 
+/**
+ * Resolves one :DERIVED_FROM: path. Paths are relative to the note or to a
+ * folder above it, up to the corpus root's parent (a crucible project writes
+ * them relative to the project folder that holds .crucible/). The first
+ * candidate that exists wins; otherwise the path is taken relative to the
+ * corpus root, or the note when no root is known.
+ */
+function resolveDerivedFrom(value: string, noteFile: string, corpusRoot?: string): string {
+  const expanded = value.startsWith("~/") ? path.join(process.env.HOME || "", value.slice(2)) : value;
+  if (path.isAbsolute(expanded)) return path.normalize(expanded);
+  const candidates: string[] = [];
+  const stop = corpusRoot ? path.dirname(path.resolve(corpusRoot)) : undefined;
+  let base = path.dirname(path.resolve(noteFile));
+  for (let depth = 0; depth < 8; depth += 1) {
+    candidates.push(path.resolve(base, expanded));
+    if ((stop && base === stop) || (!stop && depth >= 2)) break;
+    const parent = path.dirname(base);
+    if (parent === base) break;
+    base = parent;
+  }
+  return candidates.find((candidate) => fs.existsSync(candidate))
+    ?? path.resolve(corpusRoot ?? path.dirname(noteFile), expanded);
+}
+
 /** Reads one note's citations, quotes, links, title and tags. */
-export function readNoteResearchFacts(text: string, file: string): NoteResearchFacts {
+export function readNoteResearchFacts(text: string, file: string, corpusRoot?: string): NoteResearchFacts {
   const lines = text.split("\n");
   let doc: DocumentNode;
   try {
@@ -419,6 +445,7 @@ export function readNoteResearchFacts(text: string, file: string): NoteResearchF
   const quotes: NoteQuote[] = [];
   const sourceKeys = new Set<string>();
   const linkedFiles = new Set<string>();
+  const derivedFrom = new Set<string>();
   const tags = new Set<string>();
   let title = "";
   let id: string | undefined;
@@ -497,6 +524,16 @@ export function readNoteResearchFacts(text: string, file: string): NoteResearchF
           for (const property of (node.properties as Array<{ key: string; value: string }>) || []) {
             const key = property.key.toUpperCase();
             if (key === "ID" && !id && !inheritedRange) id = property.value.trim();
+            // Space-separated paths to the files a note was distilled from.
+            if (key === "DERIVED_FROM") {
+              for (const value of property.value.split(/\s+/)) {
+                const location = value.replace(/^\[\[|\]\]$/g, "").replace(/^file:/i, "").replace(/::.*$/, "").trim();
+                if (!location) continue;
+                const resolved = resolveDerivedFrom(location, file, corpusRoot);
+                derivedFrom.add(resolved);
+                linkedFiles.add(resolved);
+              }
+            }
             if (key === "SOURCE_KEYS" || key === "SOURCES" || key === "CITES") {
               const keys: string[] = [];
               for (const value of property.value.split(/[\s,;]+/)) {
@@ -569,7 +606,7 @@ export function readNoteResearchFacts(text: string, file: string): NoteResearchF
   };
   visit(doc.children);
   if (!title) title = path.basename(file).replace(/\.(org2?|org_archive)$/i, "");
-  return { citations, quotes, sourceKeys, linkedFiles, title, ...(id ? { id } : {}), tags: [...tags] };
+  return { citations, quotes, sourceKeys, linkedFiles, derivedFrom, title, ...(id ? { id } : {}), tags: [...tags] };
 }
 
 // ---------------------------------------------------------------------------
@@ -725,7 +762,7 @@ export function readResearchNotes(settings: ResearchSettings, files?: string[]):
   for (const file of noteFiles.sort()) {
     let text: string;
     try { text = fs.readFileSync(file, "utf8"); } catch { continue; }
-    notes.push({ file, ...readNoteResearchFacts(text, file) });
+    notes.push({ file, ...readNoteResearchFacts(text, file, settings.corpusRoot) });
   }
   return notes;
 }
@@ -736,7 +773,8 @@ export type CitationReport = {
   bibliography: string[];
   citations: Array<NoteCitation & { unresolvedKeys: string[] }>;
   quotes: QuoteCheck[];
-  summary: { citations: number; unresolvedKeys: number; quotes: number; verified: number; mismatched: number; unverifiable: number };
+  /** uncheckedKeys counts keys in notes no bibliography applies to, which can't be resolved. */
+  summary: { citations: number; unresolvedKeys: number; uncheckedKeys: number; quotes: number; verified: number; mismatched: number; unverifiable: number };
 };
 
 /**
@@ -768,11 +806,13 @@ export function citationReport(settings: ResearchSettings, files?: string[]): Ci
   const citations: CitationReport["citations"] = [];
   const quotes: QuoteCheck[] = [];
   const bibliographyFiles = new Set<string>();
+  let uncheckedKeys = 0;
   for (const note of notes) {
     const text = fs.readFileSync(note.file, "utf8");
     const bibliography = bibliographyForDocument(text, note.file, settings);
     bibliography.files.forEach((file) => bibliographyFiles.add(file));
     const names = lazy(() => sourceFileNames(settings, bibliography));
+    if (!bibliography.files.length) uncheckedKeys += note.citations.reduce((total, citation) => total + citation.keys.length, 0);
     for (const citation of note.citations) {
       citations.push({ ...citation, unresolvedKeys: unresolvedCitationKeys(citation, bibliography, names) });
     }
@@ -787,6 +827,7 @@ export function citationReport(settings: ResearchSettings, files?: string[]): Ci
     summary: {
       citations: citations.length,
       unresolvedKeys: citations.reduce((total, citation) => total + citation.unresolvedKeys.length, 0),
+      uncheckedKeys,
       quotes: quotes.length,
       verified: quotes.filter((quote) => quote.status === "verified").length,
       mismatched: quotes.filter((quote) => quote.status === "mismatch").length,
@@ -1005,7 +1046,11 @@ export type RelatedNotes = {
   related: Array<{ file: string; title: string; id?: string; score: number; sharedTags: string[]; sharedSources: string[]; linked: boolean }>;
 };
 
-/** Notes that share tags or cited sources with a note, or link with it. */
+/**
+ * Notes that share tags or cited sources with a note, or link with it. A
+ * source is shared when both notes cite its key or both name its file in
+ * :DERIVED_FROM:; a note named in the other's :DERIVED_FROM: counts as linked.
+ */
 export function relatedNotes(settings: ResearchSettings, target: string, limit = 10, files?: string[]): RelatedNotes {
   const notes = readResearchNotes(settings, files);
   const focus = notes.find((note) => path.resolve(note.file) === path.resolve(target));
@@ -1013,7 +1058,11 @@ export function relatedNotes(settings: ResearchSettings, target: string, limit =
   const focusLinks = new Set([...focus.linkedFiles].map((file) => path.resolve(file)));
   const related = notes.filter((note) => note !== focus).map((note) => {
     const sharedTags = note.tags.filter((tag) => focus.tags.includes(tag));
-    const sharedSources = [...note.sourceKeys].filter((key) => focus.sourceKeys.has(key));
+    const focusDerived = new Set([...focus.derivedFrom].map(sourceGroupKey));
+    const sharedSources = [
+      ...[...note.sourceKeys].filter((key) => focus.sourceKeys.has(key)),
+      ...[...note.derivedFrom].filter((file) => focusDerived.has(sourceGroupKey(file))).map((file) => displayPath(file, settings.corpusRoot)),
+    ];
     const linked = focusLinks.has(path.resolve(note.file)) || [...note.linkedFiles].some((file) => path.resolve(file) === path.resolve(focus.file));
     const score = sharedTags.length + sharedSources.length * 2 + (linked ? 3 : 0);
     return { file: displayPath(note.file, settings.corpusRoot), title: note.title, ...(note.id ? { id: note.id } : {}), score, sharedTags, sharedSources, linked };

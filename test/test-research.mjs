@@ -285,5 +285,49 @@ write("notes/untagged.org", "#+TITLE: Untagged\n\nNothing cited here.\n");
   assert.doesNotMatch(check.stdout, /no file field/);
 }
 
+// :DERIVED_FROM: lists source files, space-separated, relative to the note or
+// to a folder above it up to the corpus's parent (crucible writes paths
+// relative to the project folder that holds .crucible/).
+{
+  const project = path.join(root, "derived-project");
+  const wiki = path.join(project, ".crucible");
+  write("raw/interview.txt", "Synthetic interview transcript.\n", wiki);
+  write("raw/unread.txt", "Synthetic source nobody distilled.\n", wiki);
+  write("wiki/a.org", "#+TITLE: Note A\n:PROPERTIES:\n:DERIVED_FROM: .crucible/raw/interview.txt wiki/b.org\n:END:\n\nSynthetic note.\n", wiki);
+  write("wiki/b.org", "#+TITLE: Note B\n:PROPERTIES:\n:DERIVED_FROM: ../raw/interview.txt\n:END:\n\nSynthetic note.\n", wiki);
+  write("wiki/c.org", "#+TITLE: Note C\n\nUnrelated synthetic note.\n", wiki);
+  const related = json(["research", "related", "--dir", wiki, "--file", path.join(wiki, "wiki/a.org")]);
+  assert.deepEqual(related.related.map((note) => [note.file, note.score, note.sharedSources, note.linked]), [
+    ["wiki/b.org", 5, ["raw/interview.txt"], true],
+  ]);
+  const queue = json(["research", "queue", "--dir", wiki, "--all"]);
+  assert.deepEqual(queue.pending.map((source) => source.source), ["raw/unread.txt"]);
+  assert.deepEqual(queue.distilled.map((source) => [source.source, source.notes]), [["raw/interview.txt", ["wiki/a.org", "wiki/b.org"]]]);
+}
+
+// check says when citation keys could not be resolved for lack of a bibliography (#596).
+{
+  const bare = path.join(root, "no-bibliography");
+  write("wiki/note.org", "#+TITLE: Synthetic\n:PROPERTIES:\n:SOURCE_KEYS: missing-source\n:END:\n\nAs citep:also-missing showed.\n", bare);
+  const check = cli(["research", "check", "--dir", bare], { allowFailure: true });
+  assert.equal(check.status, 0, check.stdout + check.stderr);
+  assert.match(check.stdout, /^No bibliography found; 2 citation keys were not checked\./m);
+  assert.equal(json(["research", "check", "--dir", bare]).summary.uncheckedKeys, 2);
+
+  // A note with its own bibliography is checked; only the other note's keys are reported as unchecked.
+  write("refs.bib", "@misc{known, title = {Synthetic}}\n", bare);
+  write("wiki/with-bib.org", "#+TITLE: With bibliography\n#+BIBLIOGRAPHY: ../refs.bib\n\nAs citep:known and citep:unknown showed.\n", bare);
+  const mixed = cli(["research", "check", "--dir", bare], { allowFailure: true });
+  assert.equal(mixed.status, 1, mixed.stdout + mixed.stderr);
+  assert.match(mixed.stdout, /wiki\/with-bib\.org:4: unresolved citation @unknown/);
+  assert.match(mixed.stdout, /^No bibliography found for some notes; 2 citation keys were not checked\./m);
+
+  const withBib = path.join(root, "with-bibliography");
+  write("references.bib", "@misc{known, title = {Synthetic}}\n", withBib);
+  write("wiki/note.org", "#+TITLE: Synthetic\n\nAs citep:known showed.\n", withBib);
+  const clean = cli(["research", "check", "--dir", withBib]);
+  assert.doesNotMatch(clean.stdout, /not checked/);
+}
+
 fs.rmSync(root, { recursive: true, force: true });
 console.log("research notes: citations, quotes, queue, concepts, related passed");

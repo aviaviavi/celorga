@@ -25,6 +25,8 @@ celorga research citations --dir ~/wiki          # every citation and quote, res
 celorga research check --dir ~/wiki              # only problems; exits 1 when there are any
 #+end_src
 
+=check= can only resolve keys in notes that have a bibliography. When some notes have none, it says how many keys it didn't check (=uncheckedKeys= in JSON) and still exits 0, since a citation without a bibliography is valid Org.
+
 =celorga lint= reports the same problems as =unresolved-citation= and =quote-not-in-source= warnings.
 
 * Checking quotes against sources
@@ -45,7 +47,9 @@ celorga research queue --dir ~/wiki              # sources no note distills yet
 celorga research queue --dir ~/wiki --all        # also list distilled sources and their notes
 #+end_src
 
-Sources are the files under =research.sourceDirs= in =celorga.json= (default =raw/= and =sources/=) plus BibTeX entries without a =file=. A source and its text exports, such as =paper.pdf= and =paper.txt=, count as one. A source is distilled when a note outside the source folders cites its key, links to the file, or names the key or file name (without extension) in a =:SOURCE_KEYS:= property. BibTeX entries are listed first, then files, oldest first.
+Sources are the files under =research.sourceDirs= in =celorga.json= (default =raw/= and =sources/=) plus BibTeX entries without a =file=. A source and its text exports, such as =paper.pdf= and =paper.txt=, count as one. A source is distilled when a note outside the source folders cites its key, links to the file, names the key or file name (without extension) in a =:SOURCE_KEYS:= property, or names the file in a =:DERIVED_FROM:= property.
+
+=:DERIVED_FROM:= lists the files a note was distilled from, separated by spaces: =:DERIVED_FROM: raw/interview.org sources/paper.pdf=. Each path is relative to the note or to a folder above it, up to the folder that holds the corpus, so crucible's project-relative paths work unchanged. A =file:= prefix is optional. BibTeX entries are listed first, then files, oldest first.
 
 * Concepts and related notes
 
@@ -57,7 +61,7 @@ celorga research related --dir ~/wiki --file wiki/concepts/activation-energy.org
 
 The concept index groups notes by their =#+FILETAGS:= and heading tags, largest concept first, with the tags each concept most often appears with. Notes link by =id:= when they have a file-level ID. Pass =--out= to write somewhere other than =views/concepts.org=; the file is regenerated in full each time.
 
-=related= ranks notes against one note: each shared tag counts 1, each shared cited source 2, and a link in either direction 3. Backlinks, unlinked mentions, and link suggestions are covered by =celorga backlinks=, =celorga roam connections=, =celorga roam linkify=, and =celorga ai suggest-links=; see the [[file:tooling-reference.org][tooling reference]].
+=related= ranks notes against one note: each shared tag counts 1, each shared source 2, and a link in either direction 3. A shared source is a key both notes cite or a file both name in =:DERIVED_FROM:=; a note named in the other's =:DERIVED_FROM:= counts as a link. Backlinks, unlinked mentions, and link suggestions are covered by =celorga backlinks=, =celorga roam connections=, =celorga roam linkify=, and =celorga ai suggest-links=; see the [[file:tooling-reference.org][tooling reference]].
 
 * Corpora in a hidden folder
 
