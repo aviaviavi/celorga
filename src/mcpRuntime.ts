@@ -18,6 +18,7 @@ import {
 import { defaultCorpusCachePath } from "./indexPaths.js";
 import { safeIdentifier } from "./safeIdentifier.js";
 import { queueAIChatInboxMessage } from "./aiChatInbox.js";
+import { queueAIChatThreadCreate } from "./aiChatThreadCreate.js";
 import { queueSecretRequest, secretRequestStatus } from "./secretRequest.js";
 import { isOpenClawThreadSettled, loadOpenClawThreadState, openClawDateMilliseconds } from "./openClawThreadState.js";
 import { celorgaToolName, legacyToolName, stateDir } from "./brandNames.js";
@@ -408,6 +409,7 @@ function legacyMcpTools(readOnly: boolean) {
     { name: "org2_run_create", description: "Create a durable Celorga agent run from a reusable workflow", inputSchema: { type: "object", required: ["workflow"], properties: { workflow: { type: "string" }, inputs: { type: "object" }, owner: { type: "string" }, agentRef: { type: "string" }, goalRef: { type: "string" } } }, annotations: writeAnnotations },
     { name: "org2_run_transition", description: "Transition a durable Celorga run. Completion requires a concise, human-readable summary.", inputSchema: { type: "object", required: ["run", "status"], properties: { run: { type: "string" }, status: { type: "string" }, actor: { type: "string" }, reason: { type: "string" }, summary: { type: "string" }, highlights: { type: "array", items: { type: "string" } }, nextActions: { type: "array", items: { type: "string" } } } }, annotations: writeAnnotations },
     { name: "org2_thread_list", description: "List Celorga AI chats (newest first) with each thread's ID, title, state, runtime, destination, and whether it is a shared room. Use the ID with thread_send or thread_post", inputSchema: { type: "object", properties: { state: { type: "string", enum: ["all", "active", "settled"], default: "active" }, limit: { type: "integer", minimum: 1, maximum: 200, default: 50 } } }, annotations: readOnlyAnnotations },
+    { name: "org2_thread_create", description: "Start a separate single-agent Celorga AI chat on one host and destination and return its thread ID, optionally with a first prompt that starts the agent's turn. Existing chats are untouched. host (a host name or ref) may be omitted when exactly one online host offers the destination", inputSchema: { type: "object", required: ["destination"], properties: { destination: { type: "string", description: "Destination ID, @mention, or name" }, host: { type: "string" }, message: { type: "string" }, title: { type: "string" }, author: { type: "string" }, idempotencyKey: { type: "string" } } }, annotations: writeAnnotations },
     { name: "org2_thread_send", description: "Message the agent in an existing single-agent Celorga AI chat and start its turn, as if the user sent it (a follow-up if it is busy). Use this, not a new automation or scheduled job, to hand work to another agent. For a shared room use thread_post with requestTurn", inputSchema: { type: "object", required: ["threadId", "message"], properties: { threadId: { type: "string" }, message: { type: "string" }, author: { type: "string" }, idempotencyKey: { type: "string" } } }, annotations: writeAnnotations },
     { name: "org2_workspace_coordinate", description: "Review this corpus's agent work across hosts: what needs you, what is stuck, what is working, what shipped (with evidence links), and guarded continuation offers. Read-only; derived from durable runs, chats, and host presence", inputSchema: { type: "object", properties: { sinceHours: { type: "number", minimum: 1, maximum: 720, default: 24 }, quietMinutes: { type: "integer", minimum: 0, maximum: 10080, default: 15 } } }, annotations: readOnlyAnnotations },
     { name: "org2_workspace_continue", description: "Execute one current continuation offer from workspace_coordinate after re-checking every guard. Preview unless apply is true. Queues an idempotent single-agent send or a revision-guarded run retry; never confirms a turn started", inputSchema: { type: "object", required: ["offerId"], properties: { offerId: { type: "string" }, apply: { type: "boolean", default: false }, actor: { type: "string" } } }, annotations: writeAnnotations },
@@ -465,7 +467,7 @@ async function handle(root: string, request: JsonRpcRequest, options: McpServerO
       const resolved = resolveAgentProfile(root, requiredString(args.runtime, "runtime"), requiredString(args.runtimeAgentId, "runtimeAgentId"));
       return result(toolResult(resolved));
     }
-    if (readOnly && ["org2_run_create", "org2_run_transition", "org2_thread_list", "org2_thread_send", "org2_thread_post", "org2_workspace_coordinate", "org2_workspace_continue", "org2_secret_request", "org2_secret_status"].includes(String(name))) {
+    if (readOnly && ["org2_run_create", "org2_run_transition", "org2_thread_list", "org2_thread_create", "org2_thread_send", "org2_thread_post", "org2_workspace_coordinate", "org2_workspace_continue", "org2_secret_request", "org2_secret_status"].includes(String(name))) {
       throw new Error("tool is unavailable on the read-only MCP endpoint");
     }
     if (name === "org2_workspace_coordinate" || name === "org2_workspace_continue") {
@@ -492,6 +494,18 @@ async function handle(root: string, request: JsonRpcRequest, options: McpServerO
           sharedRoom: thread.isSharedRoom === true,
         }));
       return result({ content: [{ type: "text", text: JSON.stringify({ threads }, null, 2) }] });
+    }
+    if (name === "org2_thread_create") {
+      const queued = queueAIChatThreadCreate(root, {
+        destination: requiredString(args.destination, "destination"),
+        host: optionalString(args.host, "host"),
+        message: optionalString(args.message, "message"),
+        title: optionalString(args.title, "title"),
+        authorLabel: optionalString(args.author, "author"),
+        idempotencyKey: optionalString(args.idempotencyKey, "idempotencyKey"),
+        apply: true,
+      });
+      return result({ content: [{ type: "text", text: JSON.stringify(queued, null, 2) }] });
     }
     if (name === "org2_thread_send") {
       const queued = queueAIChatInboxMessage(

@@ -958,9 +958,18 @@ struct AIChatInboxMessage: Decodable, Sendable {
   /// Shared-room agents (IDs or mentions) asked to respond to this post.
   let requestedResponders: [String]?
   let destinationID: String?
+  /// Create-chat requests name the one host that may create the chat.
+  var hostRef: String? = nil
+  var title: String? = nil
 
   var isSingleAgentSend: Bool {
     CelorgaNames.schemaMatches(schema, "org2:ai-chat-send-message:v1")
+  }
+
+  /// `celorga thread create`: make a new single-agent chat on `hostRef`, with
+  /// `content` as its optional first prompt (message ID `id`).
+  var isCreateThread: Bool {
+    CelorgaNames.schemaMatches(schema, "org2:ai-chat-create-thread:v1")
   }
 }
 

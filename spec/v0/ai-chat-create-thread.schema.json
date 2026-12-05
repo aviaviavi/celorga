@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "org2:ai-chat-create-thread:v1",
+  "title": "Celorga Create Chat Request",
+  "description": "Asks the Celorga host named by hostRef to create a new single-agent chat. A non-empty content is the first prompt and uses id as its message ID.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "id",
+    "threadID",
+    "destinationID",
+    "hostRef",
+    "content",
+    "createdAt",
+    "authorLabel"
+  ],
+  "properties": {
+    "schema": {
+      "const": "org2:ai-chat-create-thread:v1"
+    },
+    "id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "threadID": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "destinationID": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "hostRef": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "content": {
+      "type": "string",
+      "maxLength": 200000
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "createdAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "authorLabel": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    }
+  }
+}

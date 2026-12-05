@@ -495,7 +495,9 @@ export function pendingInboxMessages(corpusRoot: string, threadID?: string): Pen
       if (!isRecord(raw) || !str(raw.threadID) || !str(raw.id)) return [];
       if (wanted && normalizedID(String(raw.threadID)) !== wanted) return [];
       return [{
-        isSend: schemaMatches(raw.schema, "org2:ai-chat-send-message:v1"),
+        // A new chat's first prompt is a user send, never an agent reply.
+        isSend: schemaMatches(raw.schema, "org2:ai-chat-send-message:v1")
+          || schemaMatches(raw.schema, "org2:ai-chat-create-thread:v1"),
         id: String(raw.id),
         threadID: String(raw.threadID),
         createdAt: str(raw.createdAt) ?? new Date(fs.statSync(file).mtimeMs).toISOString(),

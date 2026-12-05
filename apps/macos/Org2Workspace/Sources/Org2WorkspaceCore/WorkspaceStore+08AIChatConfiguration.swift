@@ -960,6 +960,31 @@ extension WorkspaceStore {
       }
       let content = envelope.content.trimmingCharacters(in: .whitespacesAndNewlines)
       let authorLabel = envelope.authorLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+      if envelope.isCreateThread {
+        // Only the named host creates the chat; others leave the request alone
+        // so two Macs sharing the corpus never create or run it twice.
+        guard envelope.hostRef == aiChatHostIdentity.ref else { continue }
+        switch await createAIChatThreadFromInbox(envelope, context: context) {
+        case .ready:
+          break
+        case .retained(let reason):
+          guard isCurrentAIChatCorpusContext(context) else { return }
+          errorText = "AI chat new chat retained: \(reason)"
+          continue
+        }
+        guard isCurrentAIChatCorpusContext(context) else { return }
+        if content.isEmpty {
+          guard await persistAIChatTranscriptDurably(context: context) else { continue }
+          guard isCurrentAIChatCorpusContext(context) else { return }
+          do {
+            try FileManager.default.removeItem(at: load.file)
+            aiChatStatusText = "New chat from \(authorLabel)"
+          } catch {
+            errorText = "AI chat new chat retained: \(error.localizedDescription)"
+          }
+          continue
+        }
+      }
       guard let thread = await hydrateAIChatThreadIfNeeded(envelope.threadID) else {
         guard isCurrentAIChatCorpusContext(context) else { return }
         guard !aiChatThreads.contains(where: { $0.id == envelope.threadID }) else {
@@ -985,7 +1010,8 @@ extension WorkspaceStore {
       }
       guard isCurrentAIChatCorpusContext(context) else { return }
 
-      if envelope.isSingleAgentSend {
+      // A new chat's first prompt starts its turn exactly like `thread send`.
+      if envelope.isSingleAgentSend || envelope.isCreateThread {
         if let origin = aiChatSendOriginsByThreadID[thread.id],
            !aiChatSendOrigin(origin, belongsTo: context) {
           errorText = "AI chat send retained: another corpus owns this thread's active send queue."
@@ -1124,6 +1150,45 @@ extension WorkspaceStore {
         errorText = "AI chat background delivery failed: \(error.localizedDescription)"
       }
     }
+  }
+
+  enum AIChatInboxThreadCreation: Equatable {
+    case ready
+    case retained(String)
+  }
+
+  /// Creates the chat a `celorga thread create` request names, without
+  /// selecting it or touching any other chat. A replay finds the chat it
+  /// already made and changes nothing.
+  func createAIChatThreadFromInbox(
+    _ envelope: AIChatInboxMessage,
+    context: AIChatCorpusContextToken
+  ) async -> AIChatInboxThreadCreation {
+    let destinationID = envelope.destinationID ?? ""
+    if let existing = await hydrateAIChatThreadIfNeeded(envelope.threadID) {
+      guard !existing.isSharedRoom, existing.destinationID == destinationID else {
+        return .retained("chat \(envelope.threadID) already exists with a different destination.")
+      }
+      return .ready
+    }
+    guard isCurrentAIChatCorpusContext(context) else { return .retained("the corpus changed.") }
+    guard !aiChatThreads.contains(where: { $0.id == envelope.threadID }) else {
+      return .retained("chat \(envelope.threadID) could not be loaded.")
+    }
+    guard let destination = aiChatDestination(id: destinationID), destination.isEnabled else {
+      return .retained("destination \(destinationID) is not enabled on this Mac. Enable it in Settings → AI Chat, or create the chat on another host.")
+    }
+    let title = envelope.title?.trimmingCharacters(in: .whitespacesAndNewlines)
+    createAIChatThread(
+      id: envelope.threadID,
+      title: title.flatMap { $0.isEmpty ? nil : Self.normalizedAIChatThreadTitle($0) } ?? "New Chat",
+      statusText: "",
+      runtime: destination.runtime,
+      destinationID: destination.id,
+      defersPersistence: true,
+      selectsThread: false
+    )
+    return .ready
   }
 
   private func performAIChatOperationJournalDrain(
@@ -1313,7 +1378,7 @@ extension WorkspaceStore {
             from: Data(contentsOf: file, options: .mappedIfSafe)
           )
           guard CelorgaNames.schemaMatches(envelope.schema, "org2:ai-chat-inbox-message:v1")
-            || envelope.isSingleAgentSend else {
+            || envelope.isSingleAgentSend || envelope.isCreateThread else {
             throw CocoaError(
               .fileReadCorruptFile,
               userInfo: [NSLocalizedDescriptionKey: "Unsupported AI chat inbox schema in \(file.lastPathComponent)."]
@@ -1330,9 +1395,23 @@ extension WorkspaceStore {
               ])
             }
           }
+          if envelope.isCreateThread {
+            guard let destinationID = envelope.destinationID,
+                  !destinationID.isEmpty, destinationID.count <= 200,
+                  let hostRef = envelope.hostRef, !hostRef.isEmpty, hostRef.count <= 200,
+                  (envelope.title?.count ?? 0) <= 200,
+                  envelope.requestedResponders?.isEmpty ?? true,
+                  envelope.authorAgentRef == nil, envelope.source == nil
+            else {
+              throw CocoaError(.validationMissingMandatoryProperty, userInfo: [
+                NSLocalizedDescriptionKey: "New chat request requires a destination and host and cannot request room responders."
+              ])
+            }
+          }
           let content = envelope.content.trimmingCharacters(in: .whitespacesAndNewlines)
           let authorLabel = envelope.authorLabel.trimmingCharacters(in: .whitespacesAndNewlines)
-          guard !content.isEmpty, content.count <= 200_000,
+          // A new chat may start without a prompt; every other envelope carries text.
+          guard !content.isEmpty || envelope.isCreateThread, content.count <= 200_000,
                 !authorLabel.isEmpty, authorLabel.count <= 200,
                 (envelope.authorAgentRef?.count ?? 0) <= 1_000,
                 (envelope.source?.count ?? 0) <= 2_000,

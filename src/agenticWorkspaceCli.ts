@@ -120,6 +120,7 @@ import {
   settleOpenClawThread,
 } from "./openClawThreadState.js";
 import { queueAIChatInboxMessage } from "./aiChatInbox.js";
+import { queueAIChatThreadCreate } from "./aiChatThreadCreate.js";
 import { runAIChatRepair } from "./aiChatRepairCli.js";
 import { auditAgenticWorkspace, renderAgenticDoctorReport } from "./agenticWorkspaceDoctor.js";
 import { traceAgentRun } from "./runTrace.js";
@@ -255,7 +256,11 @@ const HELP = `Agentic workspace commands:
     failed runs, overdue deadlines, and today's deadlines and scheduled items, filtered by celorga.json "attention".
     interrupt is true only for never-delivered fingerprints outside quiet hours (brief mode: any item). Delivery is
     recorded in the corpus state directory only with --mark-delivered --apply (one corpus).
-  celorga thread list|show|post|send|wait|settle|reopen|configure|auto-settle|repair [--dir CORPUS] [--apply]
+  celorga thread list|show|create|post|send|wait|settle|reopen|configure|auto-settle|repair [--dir CORPUS] [--apply]
+  celorga thread create --destination ID|@MENTION|NAME [--host HOST] [--message TEXT] [--title TEXT] [--author NAME] [--idempotency-key KEY] [--dir CORPUS] [--apply]
+    Starts a separate single-agent chat on one Celorga host and prints its thread ID; existing chats are untouched.
+    --host takes a host name or ref (see celorga activity hosts) and may be omitted when exactly one online host offers the destination.
+    --message sends the first prompt through the new chat's queue. Requires a Celorga consumer supporting create-thread:v1; queuing does not confirm the chat or a turn started.
   celorga thread repair [--dir CORPUS] [--apply] [--if-revision SHA256] [--watch --interval SECONDS] [--executable PATH] [--json]
   celorga thread post THREAD --message TEXT --author NAME [--agent-ref ID] [--source REF] [--idempotency-key KEY] [--request-turn AGENT ...] [--dir CORPUS] [--apply]
     Message delivery only unless --request-turn names shared-room agents. Single-agent chats do not support this flag.
@@ -792,6 +797,32 @@ async function threadCommand(parsed: ParsedArgs): Promise<void> {
     return;
   }
   const apply = enabled(parsed, "apply");
+  if (action === "create") {
+    if (parsed.positional[1]) throw new Error("thread create takes no thread ID; it prints the new chat's ID");
+    for (const unsupported of ["request-turn", "agent-ref", "source"]) {
+      if (enabled(parsed, unsupported)) throw new Error(`thread create does not accept --${unsupported}`);
+    }
+    const result = queueAIChatThreadCreate(corpus, {
+      destination: required(flag(parsed, "destination"), "--destination is required"),
+      host: flag(parsed, "host"),
+      message: flag(parsed, "message"),
+      title: flag(parsed, "title"),
+      authorLabel: flag(parsed, "author"),
+      idempotencyKey: flag(parsed, "idempotency-key"),
+      apply,
+    });
+    const delivery = result.deliveryStatus === "delivered" ? "already created"
+      : result.applied ? "queued" : result.changed ? "would queue" : "already queued";
+    const id = result.threadID;
+    output(
+      parsed,
+      result,
+      `${id}\n${delivery} new chat on ${result.host.hostName} (${result.host.hostRef}, ${result.host.state}) with ${result.destination.label}\n${result.envelope.content
+        ? `First prompt queued with the chat; turn start unconfirmed.\nUse celorga thread wait ${id} --after ${result.envelope.id} --until reply --dir CORPUS --timeout 60 to check for a reply.`
+        : "No prompt; no agent turn requested. Use celorga thread send " + id + " --message TEXT --apply once Celorga has created the chat."}${!result.applied && result.changed ? "\nPreview only; rerun with --apply to queue it." : ""}\n${result.file}`,
+    );
+    return;
+  }
   if (action === "post" || action === "send") {
     const id = required(parsed.positional[1], "thread id is required");
     const result = queueAIChatInboxMessage(
