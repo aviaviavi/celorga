@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 public enum OpenCodeError: LocalizedError, Sendable {
   case executableNotFound
@@ -228,12 +229,17 @@ public actor OpenCodeClient {
     let process: Process
     /// The local warm server this turn runs on; nil for managed remote turns.
     let warmServer: WarmServer?
-    /// Nil while following a detached turn, which cannot be steered.
+    /// Nil while following a detached turn whose host did not report the
+    /// server it runs on (a turn started before hosts recorded it); such a
+    /// turn cannot be steered.
     let serverURL: String?
     let serverPassword: String
   }
 
   private var activeRuns: [UUID: ActiveRun] = [:]
+  /// Whether each reattached turn can take guidance: absent until its host
+  /// reports the server the turn runs on. Readable without an actor hop.
+  private nonisolated let reattachedSteerability = OSAllocatedUnfairLock<[UUID: Bool]>(initialState: [:])
   private var interruptedThreadIDs: Set<UUID> = []
   /// Set while OpenOrg quits: managed remote turns keep running on their host
   /// and are reattached by the next launch instead of being stopped.
@@ -894,7 +900,14 @@ try:
         openorg_stop_previous_run(run)
         events = open(run["events"], "wb")
         os.chmod(run["events"], 0o600)
-        openorg_write_record(run, {"state": "running"})
+        # A client that reattaches after Celorga restarts needs the server to
+        # steer the turn. The record is private to this user, like the
+        # warm server's own record.
+        openorg_write_record(run, {
+            "state": "running",
+            "serverURL": server_url,
+            "serverPassword": server["password"],
+        })
     process = subprocess.Popen(
         [opencode] + arguments,
         cwd=workspace,
@@ -1008,6 +1021,15 @@ run = openorg_run_files(payload)
 record = openorg_read_record(run) if run else None
 if record is None or (run["token"] and record.get("token") != run["token"]):
     sys.exit(\#(detachedRunMissingStatus))
+
+# The first line names the server the turn runs on, so the reattached client
+# can steer it. A turn started before hosts recorded it reports none.
+sys.stdout.write(json.dumps({
+    "type": "openorg_server",
+    "url": record.get("serverURL"),
+    "password": record.get("serverPassword"),
+}) + "\n")
+sys.stdout.flush()
 
 def relay(handle):
     while True:
@@ -1624,6 +1646,17 @@ sys.exit(result.returncode)
       serverURL: nil,
       serverPassword: ""
     )
+    defer { reattachedSteerability.withLock { _ = $0.removeValue(forKey: openOrgThreadID) } }
+    let server = await Self.readReattachedServer(from: standardOutput.fileHandleForReading)
+    if let server, activeRuns[openOrgThreadID]?.process === process {
+      activeRuns[openOrgThreadID] = ActiveRun(
+        process: process,
+        warmServer: nil,
+        serverURL: server.url,
+        serverPassword: server.password
+      )
+    }
+    reattachedSteerability.withLock { $0[openOrgThreadID] = server != nil }
     return try await followTurn(
       process: process,
       standardOutput: standardOutput,
@@ -1893,6 +1926,33 @@ sys.exit(result.returncode)
       if process.isRunning { process.terminate() }
       throw error
     }
+  }
+
+  /// Whether a reattached turn in this chat can take guidance: nil until its
+  /// host has reported (or failed to report) the server the turn runs on.
+  public nonisolated func reattachedTurnAcceptsGuidance(openOrgThreadID: UUID) -> Bool? {
+    reattachedSteerability.withLock { $0[openOrgThreadID] }
+  }
+
+  /// The server a reattached turn runs on, from the first line the attach
+  /// script writes. Nil when the host recorded none or the script exited
+  /// first (its exit status then explains why).
+  nonisolated static func readReattachedServer(
+    from handle: FileHandle
+  ) async -> (url: String, password: String)? {
+    guard let line = try? await readLine(from: handle) else { return nil }
+    return parseReattachedServer(line)
+  }
+
+  nonisolated static func parseReattachedServer(_ line: String) -> (url: String, password: String)? {
+    guard let data = line.data(using: .utf8),
+          let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+          object["type"] as? String == "openorg_server",
+          let url = object["url"] as? String,
+          isLoopbackServerURL(url),
+          let password = object["password"] as? String, !password.isEmpty
+    else { return nil }
+    return (url, password)
   }
 
   /// The remote host reports the warm server the turn runs on, including the

@@ -7575,6 +7575,56 @@ final class Org2ModelsTests: XCTestCase {
     await firstSend.value
   }
 
+  func testPhoneMessageWithoutDeliveryChoiceSteersLikeReturnOnTheMac() {
+    // The phone picks steer or send from a polled copy of the thread that can
+    // lag the host, so an unspecified send is treated as the person's default.
+    XCTAssertEqual(AIChatMessageDeliveryPreference.personComposed(requested: nil, text: "also check the tests"), .steer)
+    XCTAssertEqual(AIChatMessageDeliveryPreference.personComposed(requested: "automatic", text: "and this"), .steer)
+    XCTAssertEqual(AIChatMessageDeliveryPreference.personComposed(requested: "bogus", text: "and this"), .steer)
+    XCTAssertEqual(AIChatMessageDeliveryPreference.personComposed(requested: "steer", text: "and this"), .steer)
+    XCTAssertEqual(AIChatMessageDeliveryPreference.personComposed(requested: "followUp", text: "later"), .followUp)
+    XCTAssertEqual(AIChatMessageDeliveryPreference.personComposed(requested: nil, text: "  /compact"), .automatic)
+  }
+
+  @MainActor
+  func testPhoneMessageSentWhileItsCopyLooksIdleSteersTheRunningTurn() async throws {
+    let sendRecorder = AIChatSuspendedSendRecorder()
+    let steerRecorder = AIChatSteerRecorder()
+    let transcriptURL = FileManager.default.temporaryDirectory
+      .appendingPathComponent("org2-phone-default-steer-\(UUID().uuidString).json")
+    let store = try WorkspaceStore(
+      cli: Org2CLI(repoRoot: Org2CLI.defaultRepoRoot()),
+      aiChatTranscriptURL: transcriptURL,
+      aiChatSendHandler: { messages, _, _, _ in
+        try await sendRecorder.send(messages: messages)
+      }
+    )
+    store.aiChatSteerHandlerForTesting = { runtime, threadID, content, _ in
+      await steerRecorder.record(runtime: runtime, threadID: threadID, content: content)
+    }
+
+    store.aiChatDraft = "first request"
+    let firstSend = Task { await store.sendAIChatMessage() }
+    await sendRecorder.waitUntilStarted()
+    let threadID = try XCTUnwrap(store.selectedAIChatThreadID)
+
+    // The phone sent no delivery choice: its copy still showed the thread idle.
+    _ = store.sendAIChatRemoteMessageDestination(
+      "actually use the other file",
+      threadID: threadID,
+      delivery: .personComposed(requested: nil, text: "actually use the other file")
+    )
+    let guidance = try XCTUnwrap(store.aiChatMessages.last)
+    XCTAssertEqual(guidance.deliveryKind, .steer)
+    XCTAssertFalse(store.isAIChatMessageQueued(guidance.id), "not queued as a follow-up")
+    try await waitForCondition { store.aiChatMessages.last?.deliveryStatus == .sent }
+    let steered = await steerRecorder.recordedContents()
+    XCTAssertEqual(steered, ["actually use the other file"])
+
+    await sendRecorder.finish(reply: "done")
+    await firstSend.value
+  }
+
   @MainActor
   func testExplicitSteerWaitsForLiveSessionInsteadOfQueueing() async throws {
     // iOS steers right after a turn starts, before OpenCode reports its

@@ -4693,6 +4693,22 @@ public enum AIChatMessageDeliveryPreference: String, Codable, Sendable {
   case automatic
   case steer
   case followUp
+
+  /// The delivery for a message a person typed on a paired phone. Like
+  /// Return on the Mac, it steers a running turn unless the person chose
+  /// Queue as Follow-up; slash commands still queue. The phone decides from a
+  /// polled copy of the thread that can lag the host (a turn that just
+  /// started, a thread reopened from the background), so a send without an
+  /// explicit choice must not be queued just because the phone's copy said
+  /// the thread was idle. On an idle thread a steer starts a normal turn.
+  public static func personComposed(requested raw: String?, text: String) -> Self {
+    if let raw, let requested = Self(rawValue: raw), requested != .automatic {
+      return requested
+    }
+    return text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("/")
+      ? .automatic
+      : .steer
+  }
 }
 
 /// User-chosen harness, model, and reasoning effort for node briefs.

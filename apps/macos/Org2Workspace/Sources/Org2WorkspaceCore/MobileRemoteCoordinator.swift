@@ -961,8 +961,7 @@ public final class MobileRemoteCoordinator: ObservableObject {
         payload.content,
         attachments: payload.attachments,
         threadID: threadID,
-        delivery: payload.delivery.flatMap(AIChatMessageDeliveryPreference.init(rawValue:))
-          ?? .automatic,
+        delivery: .personComposed(requested: payload.delivery, text: payload.content),
         origin: AIChatMessageProvenance(
           originClient: .mobile,
           originDeviceName: request.bearerToken.flatMap { credentialVault.device(forAccessToken: $0)?.name }

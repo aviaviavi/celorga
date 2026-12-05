@@ -22,3 +22,16 @@ enum AIChatDispatchTiming {
     logger.notice("turn \(threadID.uuidString.lowercased(), privacy: .public) \(step, privacy: .public) +\(elapsed, privacy: .public)ms")
   }
 }
+
+/// Why guidance meant to steer a running turn was queued as a follow-up
+/// instead. Read it with:
+///
+///     log show --last 1d --predicate 'subsystem == "org.org2.workspace" AND category == "AIChatSteer"'
+enum AIChatSteerDiagnostics {
+  static let logger = Logger(subsystem: "org.org2.workspace", category: "AIChatSteer")
+
+  static func queued(_ messageID: UUID?, threadID: UUID, reason: String) {
+    let message = messageID.map { " \($0.uuidString.lowercased())" } ?? ""
+    logger.notice("steer\(message, privacy: .public) in \(threadID.uuidString.lowercased(), privacy: .public) queued as a follow-up: \(reason, privacy: .public)")
+  }
+}

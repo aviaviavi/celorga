@@ -484,6 +484,10 @@ final class AIChatDetachedTurnTests: XCTestCase {
     XCTAssertEqual(attach.status, 0)
     XCTAssertTrue(attach.output.contains("Partial"))
     XCTAssertTrue(attach.output.contains(" and done."))
+    // A finished turn has no server left to steer.
+    let attachFirstLine = try XCTUnwrap(attach.output.split(separator: "\n").first.map(String.init))
+    XCTAssertTrue(attachFirstLine.contains("openorg_server"))
+    XCTAssertNil(OpenCodeClient.parseReattachedServer(attachFirstLine))
 
     let again = try runPython(
       python,
@@ -683,6 +687,48 @@ final class AIChatDetachedTurnTests: XCTestCase {
     XCTAssertNil(recovered?.pendingTurn)
   }
 
+  /// A client that reattaches after Celorga restarts learns the server the
+  /// running turn uses, so guidance can still steer it.
+  func testAttachToARunningTurnReportsItsServerForSteering() throws {
+    let python = try pythonExecutable()
+    let environment = try fakeOpenCodeEnvironment(runScript: """
+      echo '{"type":"step_start","sessionID":"ses_steerable","part":{}}'
+      exec sleep 60
+      """)
+    let threadID = UUID().uuidString.lowercased()
+    let run = try startPython(
+      python,
+      source: OpenCodeClient.managedRemotePythonBootstrap,
+      input: runPayload(threadID: threadID, token: "turn-steer"),
+      environment: environment
+    )
+    let firstLines = try readLines(run.output, count: 2)
+    let started = try XCTUnwrap(OpenCodeClient.parseReattachedServer(firstLines[0]))
+
+    let attach = try startPython(
+      python,
+      source: OpenCodeClient.managedRemoteAttachPythonBootstrap,
+      input: #"{"threadID":"\#(threadID)","runToken":"turn-steer"}"#,
+      environment: environment
+    )
+    let attachLines = try readLines(attach.output, count: 2)
+    let reattached = try XCTUnwrap(OpenCodeClient.parseReattachedServer(attachLines.first ?? ""))
+    XCTAssertEqual(reattached.url, started.url)
+    XCTAssertEqual(reattached.password, started.password)
+    XCTAssertTrue(attachLines.last?.contains("ses_steerable") == true, "events follow the server line")
+
+    _ = try runPython(
+      python,
+      source: OpenCodeClient.managedRemoteStopPythonBootstrap,
+      input: #"{"threadID":"\#(threadID)"}"#,
+      environment: environment
+    )
+    let deadline = Date().addingTimeInterval(10)
+    while (run.process.isRunning || attach.process.isRunning), Date() < deadline {
+      Thread.sleep(forTimeInterval: 0.05)
+    }
+  }
+
   func testRemoteStopEndsADetachedTurn() throws {
     let python = try pythonExecutable()
     let environment = try fakeOpenCodeEnvironment(runScript: """
@@ -780,6 +826,17 @@ final class AIChatDetachedTurnTests: XCTestCase {
     XCTAssertEqual(serves().split(separator: "\n").count, 2)
     let apiCalls = (try? String(contentsOf: root.appendingPathComponent("api-calls"), encoding: .utf8)) ?? ""
     XCTAssertFalse(apiCalls.contains("session.interrupt"), "finished turns are not interrupted")
+  }
+
+  func testReattachedServerLineWithoutAServerIsNotSteerable() {
+    // A turn started before hosts recorded its server reports none.
+    XCTAssertNil(OpenCodeClient.parseReattachedServer(#"{"type":"openorg_server","url":null,"password":null}"#))
+    XCTAssertNil(OpenCodeClient.parseReattachedServer(#"{"type":"openorg_server","url":"http://example.com:4096","password":"p"}"#))
+    XCTAssertNil(OpenCodeClient.parseReattachedServer(#"{"type":"step_start","sessionID":"ses_x"}"#))
+    XCTAssertNil(OpenCodeClient.parseReattachedServer(""))
+    let server = OpenCodeClient.parseReattachedServer(#"{"type":"openorg_server","url":"http://127.0.0.1:4096","password":"secret"}"#)
+    XCTAssertEqual(server?.url, "http://127.0.0.1:4096")
+    XCTAssertEqual(server?.password, "secret")
   }
 
   func testAttachReportsAMissingTurn() throws {

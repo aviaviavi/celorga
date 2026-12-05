@@ -2965,6 +2965,12 @@ extension WorkspaceStore {
     let kind: AIChatMessage.DeliveryKind = isAIChatThreadRunning(threadID)
       ? .followUp
       : .turn
+    if delivery == .steer, kind == .followUp {
+      let reason = roomSteerTargets != nil && roomSteerDestinationID == nil
+        ? "the message names more than one agent"
+        : "\(aiChatDestinationTitle(roomSteerDestinationID ?? steeringThread?.destinationID ?? selectedAIChatDestination.id)) can't take guidance in this turn"
+      AIChatSteerDiagnostics.queued(nil, threadID: threadID, reason: reason)
+    }
     let result = enqueueAIChatMessage(
       text,
       attachments: attachments,
@@ -3014,7 +3020,11 @@ extension WorkspaceStore {
     case .codex, .openClaw:
       return true
     case .openCode:
-      return !openCodeReattachedThreadIDs.contains(threadID)
+      // A reattached turn can be steered once its host reports the server it
+      // runs on; wait for that report rather than queueing straight away.
+      guard openCodeReattachedThreadIDs.contains(threadID) else { return true }
+      return openCodeClientsByDestinationID[target.destinationID]?
+        .reattachedTurnAcceptsGuidance(openOrgThreadID: threadID) != false
     case .claude:
       // Local Claude Code reads guidance from the running turn's input.
       return aiChatSteerHandlerForTesting != nil
@@ -3104,9 +3114,14 @@ extension WorkspaceStore {
     case .pi, .antigravity:
       return false
     case .openCode:
-      return openCodeClientsByDestinationID[target.destinationID] != nil
-        && aiChatActiveRunIDByThreadID[threadID] != nil
-        && !openCodeReattachedThreadIDs.contains(threadID)
+      guard let client = openCodeClientsByDestinationID[target.destinationID],
+            let sessionID = aiChatActiveRunIDByThreadID[threadID]
+      else { return false }
+      guard openCodeReattachedThreadIDs.contains(threadID) else { return true }
+      // Reattaching starts from Celorga's run ID; steering needs the OpenCode
+      // session the replayed events report.
+      return client.reattachedTurnAcceptsGuidance(openOrgThreadID: threadID) == true
+        && sessionID != thread.pendingTurn?.runID
     }
   }
 
@@ -3134,6 +3149,13 @@ extension WorkspaceStore {
       else { return }
       // The turn ended (or never exposed a live session): deliver the
       // guidance as the next turn rather than dropping it.
+      AIChatSteerDiagnostics.queued(
+        message.id,
+        threadID: threadID,
+        reason: isAIChatThreadRunning(threadID)
+          ? "the running turn never exposed a live session"
+          : "the turn ended before guidance could be sent"
+      )
       enqueueExistingAIChatMessageAsFollowUp(message.id, in: threadID)
       if selectedAIChatThreadID == threadID {
         aiChatStatusText = isAIChatThreadRunning(threadID)
@@ -3228,6 +3250,11 @@ extension WorkspaceStore {
     } catch {
       guard isCurrentAIChatCorpusContext(context) else { return }
       if shouldQueueAIChatSteerAsFollowUp(after: error, runtime: target.runtime) {
+        AIChatSteerDiagnostics.queued(
+          message.id,
+          threadID: threadID,
+          reason: "the runtime refused guidance: \(error.localizedDescription)"
+        )
         enqueueExistingAIChatMessageAsFollowUp(message.id, in: threadID)
         if selectedAIChatThreadID == threadID {
           aiChatStatusText = "The run finished; queued as a follow-up"
