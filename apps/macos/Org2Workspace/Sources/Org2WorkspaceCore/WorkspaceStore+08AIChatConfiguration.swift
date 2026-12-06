@@ -3066,10 +3066,18 @@ extension WorkspaceStore {
     // Its session always arrives while this host drives the turn, so wait for
     // that turn. (`isAIChatThreadRunning` alone would also count the pending
     // steer itself and could wait forever.)
-    let waitsForWholeTurn = aiChatThread(withID: threadID)
+    let steerRuntime = aiChatThread(withID: threadID)
       .flatMap { aiChatSteerTarget(for: $0, destinationID: destinationID) }?
-      .runtime == .openCode
+      .runtime
+    let waitsForWholeTurn = steerRuntime == .openCode
     while !canSteerAIChatThread(threadID, destinationID: destinationID) {
+      // OpenClaw retries a slow or stalled Gateway for well over the deadline
+      // before chat.send goes out. Guidance sent while it is still connecting
+      // waits for the run rather than becoming a follow-up.
+      let stillConnecting = Self.aiChatSteerKeepsWaitingWhileConnecting(
+        runtime: steerRuntime,
+        gatewayState: openClawGatewayStateByThreadID[threadID]
+      ) && drainingAIChatThreadIDs.contains(threadID)
       guard isCurrentAIChatCorpusContext(context),
             isAIChatThreadRunning(threadID),
             // A shared room moved on to another agent's turn.
@@ -3077,12 +3085,26 @@ extension WorkspaceStore {
               .flatMap({ aiChatSteerTarget(for: $0, destinationID: destinationID) }) != nil,
             waitsForWholeTurn
               ? drainingAIChatThreadIDs.contains(threadID)
-              : clock.now < deadline,
+              : (clock.now < deadline || stillConnecting),
             !Task.isCancelled
       else { return false }
       try? await Task.sleep(for: .milliseconds(200))
     }
     return true
+  }
+
+  /// Whether a pending steer outlasts the readiness deadline because the
+  /// turn is still connecting to its OpenClaw Gateway. Connecting retries a
+  /// stalled Gateway for up to about two minutes before chat.send goes out.
+  nonisolated static func aiChatSteerKeepsWaitingWhileConnecting(
+    runtime: AIChatRuntime?,
+    gatewayState: OpenClawGatewayConnectionState?
+  ) -> Bool {
+    guard runtime == .openClaw else { return false }
+    switch gatewayState {
+    case .connecting, .reconnecting: return true
+    case .connected, .disconnected, .fallbackHTTP, nil: return false
+    }
   }
 
   func canSteerAIChatThread(_ threadID: UUID, destinationID: String? = nil) -> Bool {
@@ -3103,7 +3125,10 @@ extension WorkspaceStore {
           && codexAppServerClient != nil)
       return codexActiveTurnsByThreadID[threadID] != nil && hasClient
     case .openClaw:
-      return openClawGatewayClientsByThreadID[threadID] != nil
+      // The gateway client and run ID exist from the moment the turn is
+      // saved, long before a slow Gateway connection sends chat.send. Steering
+      // then failed with "no live run" and the guidance was queued instead.
+      return openClawGatewayClientsByThreadID[threadID]?.acceptsGuidance == true
         && aiChatActiveRunIDByThreadID[threadID] != nil
     case .claude:
       // The turn must still read its input: once Claude Code has answered

@@ -7706,6 +7706,14 @@ final class Org2ModelsTests: XCTestCase {
       delivery: .steer
     )
     let steerMessage = try XCTUnwrap(store.aiChatMessages.last)
+    // While OpenClaw is still connecting, the steer outlasts the deadline:
+    // a slow Gateway connection must not turn guidance into a follow-up.
+    XCTAssertEqual(store.openClawGatewayStateByThreadID[threadID], .connecting)
+    try await Task.sleep(for: .milliseconds(700))
+    XCTAssertFalse(store.isAIChatMessageQueued(steerMessage.id))
+    XCTAssertEqual(store.aiChatMessages.last?.deliveryKind, .steer)
+    // Once connected, a run that still never takes guidance falls back.
+    store.openClawGatewayStateByThreadID[threadID] = .connected
     try await waitForCondition {
       store.isAIChatMessageQueued(steerMessage.id)
     }

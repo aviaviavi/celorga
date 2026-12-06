@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import os
 import Security
 import UniformTypeIdentifiers
 
@@ -727,6 +728,22 @@ public actor OpenClawGatewayClient {
   private var earlySteerAcknowledgements: [String: [String: Any]] = [:]
   private var commentaryTextByItemID: [String: String] = [:]
   private var isShutdown = false
+  /// True only while `send` is reading a live run after its chat.send has gone
+  /// out, which is the only time `steer` can write guidance and receive its
+  /// acknowledgement. Read without hopping onto the actor so the store can
+  /// wait for it instead of steering a run that is still connecting.
+  private nonisolated let liveRunAcceptsGuidance = OSAllocatedUnfairLock(initialState: false)
+
+  /// Whether guidance sent now reaches the running turn. False while the
+  /// client is still connecting (possibly retrying a stalled Gateway), before
+  /// chat.send, after the run ends, and while it reconciles or recovers.
+  public nonisolated var acceptsGuidance: Bool {
+    liveRunAcceptsGuidance.withLock { $0 }
+  }
+
+  private func setAcceptsGuidance(_ value: Bool) {
+    liveRunAcceptsGuidance.withLock { $0 = value }
+  }
 
   /// Reconnect delays used while nothing has been sent yet. A busy Gateway can stall
   /// its event loop for more than a minute; the message waits instead of failing.
@@ -1031,6 +1048,7 @@ public actor OpenClawGatewayClient {
   public func shutdown() {
     guard !isShutdown else { return }
     isShutdown = true
+    setAcceptsGuidance(false)
     if let socket {
       socket.cancel(with: .goingAway, reason: nil)
       sessionDelegate.removeCloseInfo(for: socket)
@@ -1065,6 +1083,7 @@ public actor OpenClawGatewayClient {
       onEvent: onEvent
     )
     defer {
+      setAcceptsGuidance(false)
       failPendingSteerAcknowledgements(
         with: OpenClawGatewayError.protocolFailure("the active OpenClaw run ended before the steer was acknowledged")
       )
@@ -1114,6 +1133,7 @@ public actor OpenClawGatewayClient {
       // Once bytes for chat.send have left the process, retrying through HTTP could
       // duplicate side effects. Reconcile this idempotency key instead.
       runID = proposedRunID
+      setAcceptsGuidance(true)
 
       var assembledText = ""
       var accepted = false
@@ -1133,6 +1153,9 @@ public actor OpenClawGatewayClient {
             payload,
             reconnectingAcceptedRun: reconnectingAcceptedRun
           ) {
+            // Reconciliation reads frames without resolving steer
+            // acknowledgements, so guidance would never be confirmed.
+            setAcceptsGuidance(false)
             return try await waitAndReconcile(
               runID: acceptedRunID,
               historyCorrelationID: proposedRunID,
@@ -1229,6 +1252,7 @@ public actor OpenClawGatewayClient {
         }
       }
     } catch let error as OpenClawGatewayError {
+      setAcceptsGuidance(false)
       socket.cancel(with: .goingAway, reason: nil)
       if stopRequested {
         throw OpenClawGatewayError.aborted(nil)
@@ -1245,6 +1269,7 @@ public actor OpenClawGatewayClient {
       }
       throw error
     } catch {
+      setAcceptsGuidance(false)
       socket.cancel(with: .goingAway, reason: nil)
       if stopRequested {
         throw OpenClawGatewayError.aborted(nil)
@@ -1336,7 +1361,8 @@ public actor OpenClawGatewayClient {
     attachments: [AIChatAttachment],
     idempotencyKey: String = UUID().uuidString.lowercased()
   ) async throws {
-    guard let socket, let sessionKey, let agentID, runID != nil, !stopRequested else {
+    guard acceptsGuidance,
+          let socket, let sessionKey, let agentID, runID != nil, !stopRequested else {
       throw OpenClawGatewayError.protocolFailure("there is no live OpenClaw run to steer")
     }
     let params = try Self.steerRequestParams(
@@ -1445,6 +1471,7 @@ public actor OpenClawGatewayClient {
   public func abort() async throws {
     guard let socket, let sessionKey else { return }
     stopRequested = true
+    setAcceptsGuidance(false)
     defer { socket.cancel(with: .goingAway, reason: nil) }
     try await sendRequest(
       id: UUID().uuidString.lowercased(),

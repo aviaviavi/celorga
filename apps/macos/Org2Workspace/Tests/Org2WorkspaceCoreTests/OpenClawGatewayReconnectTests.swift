@@ -76,6 +76,21 @@ private actor ConnectionEventLog {
   }
 }
 
+private actor GuidanceReadinessLog {
+  private(set) var whileConnecting: [Bool] = []
+  private(set) var onAccepted: [Bool] = []
+  func record(_ event: OpenClawGatewayRunEvent, acceptsGuidance: Bool) {
+    switch event {
+    case .connection(.connecting, _), .connection(.reconnecting, _), .connection(.connected, _):
+      whileConnecting.append(acceptsGuidance)
+    case .accepted:
+      onAccepted.append(acceptsGuidance)
+    default:
+      break
+    }
+  }
+}
+
 final class OpenClawGatewayReconnectTests: XCTestCase {
   private func freePort() throws -> UInt16 {
     let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
@@ -130,6 +145,57 @@ final class OpenClawGatewayReconnectTests: XCTestCase {
     XCTAssertFalse(reconnects.isEmpty)
     XCTAssertTrue(reconnects.allSatisfy { $0.contains("nothing has been sent yet") })
     await client.shutdown()
+  }
+
+  /// The reported bug: a phone message sent while OpenClaw was still
+  /// connecting could not steer the turn, only queue. The client looked
+  /// steerable as soon as the turn was saved, so steering failed with "no live
+  /// run" and became a follow-up. It accepts guidance only once chat.send is out.
+  func testGuidanceIsAcceptedOnlyOnceTheRunIsLive() async throws {
+    let directory = FileManager.default.temporaryDirectory
+      .appendingPathComponent("openclaw-guidance-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let port = try freePort()
+    let settings = OpenClawGatewaySettings(
+      endpoint: URL(string: "http://127.0.0.1:\(port)/v1/chat/completions")!,
+      bearerToken: nil,
+      chatCompletionsEnabled: nil,
+      deviceIdentityFileURL: directory.appendingPathComponent("identity.key")
+    )
+    let client = OpenClawGatewayClient(settings: settings, preSendReconnectDelays: [0.3, 0.3, 0.3, 0.3, 0.3, 0.3])
+    XCTAssertFalse(client.acceptsGuidance, "nothing is running before send")
+    let gateway = FakeOpenClawGateway()
+    defer { gateway.stop() }
+    Task {
+      try? await Task.sleep(for: .milliseconds(700))
+      try? gateway.start(port: port)
+    }
+    let log = GuidanceReadinessLog()
+
+    _ = try await client.send(
+      message: "find other options",
+      attachments: [],
+      agentID: "main",
+      sessionKey: "agent:main:test",
+      idempotencyKey: UUID().uuidString.lowercased()
+    ) { [client] event in await log.record(event, acceptsGuidance: client.acceptsGuidance) }
+
+    let connecting = await log.whileConnecting
+    XCTAssertFalse(connecting.isEmpty)
+    XCTAssertFalse(connecting.contains(true), "a connecting or retrying client cannot take guidance")
+    let accepted = await log.onAccepted
+    XCTAssertEqual(accepted, [true], "the accepted run takes guidance")
+    XCTAssertFalse(client.acceptsGuidance, "the finished run no longer takes guidance")
+    await client.shutdown()
+  }
+
+  func testSteerKeepsWaitingOnlyWhileOpenClawIsConnecting() {
+    XCTAssertTrue(WorkspaceStore.aiChatSteerKeepsWaitingWhileConnecting(runtime: .openClaw, gatewayState: .connecting))
+    XCTAssertTrue(WorkspaceStore.aiChatSteerKeepsWaitingWhileConnecting(runtime: .openClaw, gatewayState: .reconnecting))
+    XCTAssertFalse(WorkspaceStore.aiChatSteerKeepsWaitingWhileConnecting(runtime: .openClaw, gatewayState: .connected))
+    XCTAssertFalse(WorkspaceStore.aiChatSteerKeepsWaitingWhileConnecting(runtime: .openClaw, gatewayState: nil))
+    XCTAssertFalse(WorkspaceStore.aiChatSteerKeepsWaitingWhileConnecting(runtime: .codex, gatewayState: .connecting))
   }
 
   func testOnlyTransportFailuresAreRetriedBeforeSending() {
