@@ -1825,6 +1825,9 @@ extension WorkspaceStore {
       accept: { [weak self] message in
         await self?.acceptOpenAIDotTurnMessage(message, route: route, destination: destination) ?? true
       },
+      acceptEarlier: { [weak self] message in
+        await self?.acceptEarlierOpenAIDotMessage(message, route: route, destination: destination) ?? false
+      },
       onMessage: { [weak self] message in
         await self?.handleOpenAIDotMessage(message, threadID: threadID, destinationName: destination.name)
       }
@@ -1862,6 +1865,33 @@ extension WorkspaceStore {
     guard var router = openAIDotRoutersByDestinationID[destination.id] else { return true }
     guard !router.wasDelivered(message.id),
           let target = router.route(for: message, lookup: openAIDotRouteLookup(destinationID: destination.id))
+    else { return false }
+    if target == route {
+      router.recordDelivered(message.id, route: route)
+      openAIDotRoutersByDestinationID[destination.id] = router
+      return true
+    }
+    deliverOpenAIDotFollowUp(message, to: target, destination: destination)
+    return false
+  }
+
+  /// Handles a dot message posted before the turn's own message, which a
+  /// turn resumed from an older position reads first. It can't answer this
+  /// turn, so it goes only to a chat whose message it names; the rest stay in
+  /// ChatGPT (and in the mirror chat, if one is open) instead of piling into
+  /// whichever chat messaged the dot next.
+  func acceptEarlierOpenAIDotMessage(
+    _ message: OpenAIDotMessage,
+    route: OpenAIDotReplyRouter.Route,
+    destination: AIChatDestinationConfiguration
+  ) -> Bool {
+    guard var router = openAIDotRoutersByDestinationID[destination.id],
+          !router.wasDelivered(message.id),
+          let target = router.route(
+            for: message,
+            lookup: openAIDotRouteLookup(destinationID: destination.id),
+            guessing: false
+          )
     else { return false }
     if target == route {
       router.recordDelivered(message.id, route: route)

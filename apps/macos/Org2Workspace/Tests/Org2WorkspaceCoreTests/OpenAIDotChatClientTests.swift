@@ -239,6 +239,85 @@ final class OpenAIDotChatClientTests: XCTestCase {
     XCTAssertEqual(polls.afterCursors.first, "m6")
   }
 
+  func testResumedTurnLeavesOutMessagesPostedBeforeItsOwnMessage() async throws {
+    let clock = TestClock()
+    func dated(_ object: [String: Any], _ timestamp: String) -> [String: Any] {
+      var object = object
+      object["created_at"] = timestamp
+      return object
+    }
+    // Hours of the dot's messages arrived after the last watch ended. One
+    // names a message from this chat; the rest name nothing.
+    let polls = PollScript([
+      [
+        dated(message("m5", member: dotMember, text: "Morning report"), "2026-03-04T08:00:00Z"),
+        dated(message("m6", member: dotMember, text: "Answer to this chat", replyTo: ("m4", selfMember, "known")), "2026-03-04T09:00:00Z"),
+        dated(message("m7", member: dotMember, text: "Afternoon report"), "2026-03-04T15:00:00Z"),
+        dated(message("m8", member: selfMember, text: "Can you deploy it"), "2026-03-04T17:00:00Z"),
+        dated(message("m9", member: dotMember, text: "On it."), "2026-03-04T17:00:05Z"),
+      ],
+    ])
+    OpenAIDotTestURLProtocol.setHandler { request in
+      switch (request.httpMethod, request.url?.path ?? "") {
+      case ("GET", "/backend-api/cloud-aeons/primary"):
+        return (200, self.primaryJSON())
+      case ("POST", _):
+        return (200, dated(self.message("m8", member: self.selfMember, text: "Can you deploy it"), "2026-03-04T17:00:00Z"))
+      default:
+        let after = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?
+          .queryItems?.first(where: { $0.name == "after" })?.value
+        return (200, ["items": polls.next(after: after)])
+      }
+    }
+    let offered = OffersRecorder()
+    let result = try await client(clock: clock).send(
+      text: "Can you deploy it",
+      requestID: "r",
+      resumingAfter: OpenAIDotRoomPosition(roomID: roomID, selfMemberID: selfMember, cursor: "m4"),
+      acceptEarlier: { message in
+        offered.append(message.id)
+        return message.replyTo != nil
+      }
+    )
+    XCTAssertEqual(polls.afterCursors.first, "m4")
+    XCTAssertEqual(offered.ids, ["m5", "m6", "m7"])
+    XCTAssertEqual(result.replies.map(\.id), ["m6", "m9"])
+    XCTAssertEqual(result.position.cursor, "m9")
+
+    // Without acceptEarlier, only the answer after the turn's message counts.
+    polls.reset([[
+      dated(message("m10", member: dotMember, text: "Evening report"), "2026-03-04T16:00:00Z"),
+      dated(message("m11", member: dotMember, text: "Done."), "2026-03-04T17:00:06Z"),
+    ]])
+    let plain = try await client(clock: clock).send(
+      text: "Can you deploy it",
+      requestID: "r2",
+      resumingAfter: OpenAIDotRoomPosition(roomID: roomID, selfMemberID: selfMember, cursor: "m9")
+    )
+    XCTAssertEqual(plain.replies.map(\.id), ["m11"])
+  }
+
+  func testReplyRouterGuessesOnlyWhenAsked() {
+    let route = OpenAIDotReplyRouter.Route(threadID: UUID(), transcriptURL: URL(fileURLWithPath: "/tmp/a.json"))
+    var router = OpenAIDotReplyRouter(selfMemberID: selfMember)
+    router.recordSent(
+      OpenAIDotMessage(id: "s1", memberID: selfMember, text: "Hi"),
+      requestID: "req-1",
+      isReply: false,
+      route: route
+    )
+    let unaddressed = OpenAIDotMessage(id: "d1", memberID: dotMember, text: "Report")
+    let answer = OpenAIDotMessage(
+      id: "d2",
+      memberID: dotMember,
+      text: "Answer",
+      replyTo: OpenAIDotReplyTarget(messageID: "s1", memberID: selfMember, requestID: nil)
+    )
+    XCTAssertEqual(router.route(for: unaddressed), route)
+    XCTAssertNil(router.route(for: unaddressed, guessing: false))
+    XCTAssertEqual(router.route(for: answer, guessing: false), route)
+  }
+
   func testFollowUpWatchDeliversLateRepliesAndRetriesBriefFailures() async throws {
     let clock = TestClock()
     let polls = PollScript([
@@ -827,6 +906,13 @@ final class OpenAIDotChatClientTests: XCTestCase {
     }
     return "\(encode(["alg": "none"])).\(encode(claims)).signature"
   }
+}
+
+private final class OffersRecorder: @unchecked Sendable {
+  private let lock = NSLock()
+  private var recorded: [String] = []
+  func append(_ id: String) { lock.withLock { recorded.append(id) } }
+  var ids: [String] { lock.withLock { recorded } }
 }
 
 private final class PollScript: @unchecked Sendable {

@@ -65,9 +65,13 @@ struct OpenAIDotReplyRouter {
 
   /// The chat a dot message belongs to, or nil when it answers a message
   /// sent from outside Celorga (for example in ChatGPT on a phone).
-  func route(for message: OpenAIDotMessage, lookup: Lookup = Lookup()) -> Route? {
+  ///
+  /// Without `guessing`, only a message that names a message Celorga knows
+  /// gets a chat; one that names no message, or one Celorga never saw, gets
+  /// nil instead of the latest chat.
+  func route(for message: OpenAIDotMessage, lookup: Lookup = Lookup(), guessing: Bool = true) -> Route? {
     guard let target = message.replyTo else {
-      return latestRootRoute ?? latestRoute
+      return guessing ? latestRootRoute ?? latestRoute : nil
     }
     if let route = routesByMessageID["m:\(target.messageID)"] {
       return route
@@ -87,7 +91,7 @@ struct OpenAIDotReplyRouter {
       return nil
     }
     // A reply to one of the dot's own messages that Celorga never saw.
-    return latestRoute
+    return guessing ? latestRoute : nil
   }
 
   private mutating func remember(_ route: Route, forKey key: String) {

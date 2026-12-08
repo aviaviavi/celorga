@@ -134,6 +134,8 @@ public struct OpenAIDotChatClient: Sendable {
   ///
   /// Pass the position an earlier turn or follow-up watch reached as
   /// `resumingAfter` so messages the dot sent in between are not skipped.
+  /// Those messages predate this turn's message, so they join the turn only
+  /// when `acceptEarlier` keeps them.
   ///
   /// `replyTo` sends the message as a reply to an earlier message, the way
   /// ChatGPT's Reply action does; the dot then answers in that reply thread,
@@ -152,6 +154,7 @@ public struct OpenAIDotChatClient: Sendable {
     resumingAfter previous: OpenAIDotRoomPosition? = nil,
     onSent: (@Sendable (OpenAIDotMessage, _ isReply: Bool) async -> Void)? = nil,
     accept: (@Sendable (OpenAIDotMessage) async -> Bool)? = nil,
+    acceptEarlier: (@Sendable (OpenAIDotMessage) async -> Bool)? = nil,
     onMessage: (@Sendable (OpenAIDotMessage) async -> Void)? = nil
   ) async throws -> OpenAIDotTurnResult {
     let posted = try await post(text: text, requestID: requestID, replyTo: replyToMessageID)
@@ -168,13 +171,20 @@ public struct OpenAIDotChatClient: Sendable {
       selfMemberID: sent.memberID,
       cursor: resumeCursor ?? sent.id,
       startedAt: clock(),
-      timing: timing
+      timing: timing,
+      sent: sent
     )
     while true {
       try Task.checkCancellation()
       try await sleep(timing.pollInterval)
       try Task.checkCancellation()
-      try await readNewMessages(roomPath: roomPath, tracker: &tracker, accept: accept, onMessage: onMessage)
+      try await readNewMessages(
+        roomPath: roomPath,
+        tracker: &tracker,
+        accept: accept,
+        acceptEarlier: acceptEarlier,
+        onMessage: onMessage
+      )
       let timedOut: Bool
       switch tracker.state(at: clock()) {
       case .waiting:
@@ -383,10 +393,16 @@ public struct OpenAIDotChatClient: Sendable {
 
   /// Reads every message after the tracker's cursor, one page at a time,
   /// and records the dot's messages that `accept` keeps.
+  ///
+  /// The dot's messages posted before the turn's own message can't answer
+  /// it. They join the turn only when `acceptEarlier` keeps them; otherwise
+  /// a turn resumed from a position hours old would collect every message
+  /// the dot posted in between.
   private func readNewMessages(
     roomPath: String,
     tracker: inout OpenAIDotReplyTracker,
     accept: (@Sendable (OpenAIDotMessage) async -> Bool)?,
+    acceptEarlier: (@Sendable (OpenAIDotMessage) async -> Bool)? = nil,
     onMessage: (@Sendable (OpenAIDotMessage) async -> Void)?
   ) async throws {
     var pageFull = true
@@ -401,7 +417,13 @@ public struct OpenAIDotChatClient: Sendable {
       )
       let items = (page["items"] as? [[String: Any]] ?? []).compactMap(OpenAIDotMessage.init(json:))
       var replies: [OpenAIDotMessage] = []
-      for message in tracker.ingest(items) {
+      let fresh = tracker.ingest(items)
+      if let acceptEarlier {
+        for message in tracker.earlier where await acceptEarlier(message) {
+          replies.append(message)
+        }
+      }
+      for message in fresh {
         if let accept, !(await accept(message)) { continue }
         replies.append(message)
       }
@@ -795,30 +817,65 @@ struct OpenAIDotReplyTracker {
   private(set) var replies: [OpenAIDotMessage] = []
   private(set) var lastReplyAt: Date?
   private var seenIDs: Set<String> = []
+  /// The turn's own message while messages posted before it are still being
+  /// read. Those can't answer it.
+  private var sentMessage: OpenAIDotMessage?
+  /// The dot's messages that were posted before the turn's own message.
+  private(set) var earlier: [OpenAIDotMessage] = []
 
-  init(selfMemberID: String, cursor: String, startedAt: Date, timing: OpenAIDotChatClient.Timing) {
+  init(
+    selfMemberID: String,
+    cursor: String,
+    startedAt: Date,
+    timing: OpenAIDotChatClient.Timing,
+    sent: OpenAIDotMessage? = nil
+  ) {
     self.selfMemberID = selfMemberID
     self.cursor = cursor
     self.startedAt = startedAt
     self.timing = timing
     self.seenIDs = [cursor]
+    self.sentMessage = sent?.id == cursor ? nil : sent
   }
 
   /// Advances past a page of messages newer than the cursor and returns the
   /// dot's new messages. The user's own messages advance the cursor but are
-  /// never treated as replies.
+  /// never treated as replies. When the turn resumes from an earlier
+  /// position, the dot's messages dated before the turn's own message go to
+  /// `earlier` instead.
   mutating func ingest(_ messages: [OpenAIDotMessage]) -> [OpenAIDotMessage] {
     var fresh: [OpenAIDotMessage] = []
+    earlier = []
     for message in messages {
       cursor = message.id
       guard seenIDs.insert(message.id).inserted else { continue }
+      let precedesSent = isBeforeSentMessage(message)
       guard !message.isDeleted,
             message.memberID != selfMemberID,
             !message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
       else { continue }
-      fresh.append(message)
+      if precedesSent {
+        earlier.append(message)
+      } else {
+        fresh.append(message)
+      }
     }
     return fresh
+  }
+
+  /// Whether a message was posted before the turn's own message. Once the
+  /// turn's message or anything newer has been read, nothing else is.
+  private mutating func isBeforeSentMessage(_ message: OpenAIDotMessage) -> Bool {
+    guard let sent = sentMessage else { return false }
+    if message.id == sent.id {
+      sentMessage = nil
+      return false
+    }
+    guard let sentAt = sent.createdAt, let postedAt = message.createdAt, postedAt < sentAt else {
+      sentMessage = nil
+      return false
+    }
+    return true
   }
 
   /// Counts messages as replies to this turn; each one restarts the quiet period.
