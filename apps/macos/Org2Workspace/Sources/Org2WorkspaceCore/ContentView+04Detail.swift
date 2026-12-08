@@ -1855,8 +1855,16 @@ private struct OrgSourceEditorWithLinkTools: View {
       // Capture the editor before the picker takes focus from it.
       let target = OrgSyntaxTextEditorInsertionTarget.focused()
       guard let imageURL = WorkspaceSlashCommands.chooseImage() else { return }
+      var copyIntoCorpus = true
+      if store.sourceEditorImageIsOutsideCorpus(imageURL) {
+        guard let choice = WorkspaceSlashCommands.confirmCopyIntoCorpus(imageURL) else { return }
+        copyIntoCorpus = choice
+      }
       Task { @MainActor in
-        guard let link = await store.importSourceEditorImage(from: imageURL) else { return }
+        guard let link = await store.importSourceEditorImage(
+          from: imageURL,
+          copyIntoCorpus: copyIntoCorpus
+        ) else { return }
         if let target {
           if target.replace(with: link) { return }
           // The editor closed or switched documents while the image was

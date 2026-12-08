@@ -1532,10 +1532,22 @@ extension WorkspaceStore {
     scheduleSourceEditorPreview(immediate: true)
   }
 
+  /// Whether an image chosen while typing lives outside the corpus, so the
+  /// editor should ask before copying it in.
+  public func sourceEditorImageIsOutsideCorpus(_ imageURL: URL) -> Bool {
+    guard let corpusRoot else { return false }
+    let resolvedRoot = corpusRoot.standardizedFileURL.resolvingSymlinksInPath()
+    let resolvedImage = imageURL.standardizedFileURL.resolvingSymlinksInPath()
+    return !resolvedImage.path.hasPrefix(resolvedRoot.path + "/")
+  }
+
   /// Makes an image chosen while typing available to the edited note. An image
-  /// outside the corpus is copied into `attachments/`, so the link renders on
-  /// every Mac the corpus syncs to. Returns an Org link relative to the note.
-  public func importSourceEditorImage(from imageURL: URL) async -> String? {
+  /// already in the corpus is linked where it is. An image outside it is
+  /// copied into `raw/images/` when `copyIntoCorpus` is true, so the link
+  /// renders on every device the corpus syncs to; otherwise the link points
+  /// at the original file and works only on this Mac. Returns an Org link
+  /// relative to the note.
+  public func importSourceEditorImage(from imageURL: URL, copyIntoCorpus: Bool = true) async -> String? {
     guard let corpusRoot, let context = captureDocumentCorpusContext() else {
       statusText = "No corpus selected"
       return nil
@@ -1545,15 +1557,22 @@ extension WorkspaceStore {
     let finalURL: URL
     if resolvedImage.path.hasPrefix(resolvedRoot.path + "/") {
       finalURL = resolvedImage
+    } else if !copyIntoCorpus {
+      let target = (resolvedImage.path as NSString).abbreviatingWithTildeInPath
+      statusText = "Linked image \(resolvedImage.lastPathComponent) outside the corpus"
+      return "[[file:\(target.replacingOccurrences(of: "]", with: "%5D"))]]"
     } else {
-      let attachmentsDirectory = corpusRoot.appendingPathComponent("attachments", isDirectory: true)
+      let imagesDirectory = corpusRoot.appendingPathComponent(
+        WorkspaceSlashCommands.editorImageFolder,
+        isDirectory: true
+      )
       do {
         finalURL = try await performDocumentMutation(
           context: context,
-          files: [attachmentsDirectory.path],
+          files: [imagesDirectory.path],
           priority: .userInitiated
         ) { execution in
-          try Self.copyEditorImage(imageURL, into: attachmentsDirectory, execution: execution)
+          try Self.copyEditorImage(imageURL, into: imagesDirectory, execution: execution)
         }.standardizedFileURL.resolvingSymlinksInPath()
       } catch {
         statusText = "Could not add image: \(error.localizedDescription)"

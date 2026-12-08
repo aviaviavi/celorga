@@ -95,6 +95,26 @@ enum WorkspaceSlashCommands {
     return options(for: match).isEmpty ? nil : match
   }
 
+  /// Corpus folder that `/image` copies outside images into.
+  static let editorImageFolder = "raw/images"
+
+  /// Asks whether to copy an image from outside the corpus into
+  /// `raw/images/`. Copying is the default; nil means the user cancelled.
+  @MainActor
+  static func confirmCopyIntoCorpus(_ imageURL: URL) -> Bool? {
+    let alert = NSAlert()
+    alert.messageText = "Copy \u{201C}\(imageURL.lastPathComponent)\u{201D} into the corpus?"
+    alert.informativeText = "Celorga copies it to \(editorImageFolder)/ so the image shows on every device the corpus syncs to. A link to the original works only on this Mac."
+    alert.addButton(withTitle: "Copy to \(editorImageFolder)/")
+    alert.addButton(withTitle: "Link Original")
+    alert.addButton(withTitle: "Cancel")
+    switch alert.runModal() {
+    case .alertFirstButtonReturn: return true
+    case .alertSecondButtonReturn: return false
+    default: return nil
+    }
+  }
+
   /// Image types the `/image` picker accepts.
   static var imageContentTypes: [UTType] {
     var types: [UTType] = [.image]

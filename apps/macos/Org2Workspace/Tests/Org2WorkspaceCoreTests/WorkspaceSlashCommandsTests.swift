@@ -39,7 +39,7 @@ final class WorkspaceSlashCommandsTests: XCTestCase {
     XCTAssertNil(accepted)
   }
 
-  func testImportCopiesOutsideImagesIntoAttachmentsAndLinksFromTheNote() async throws {
+  func testImportCopiesOutsideImagesIntoRawImagesAndLinksFromTheNote() async throws {
     let base = FileManager.default.temporaryDirectory
       .appendingPathComponent("org2-slash-image-\(UUID().uuidString)", isDirectory: true)
     let root = base.appendingPathComponent("corpus", isDirectory: true)
@@ -60,20 +60,29 @@ final class WorkspaceSlashCommandsTests: XCTestCase {
       startLine: 1, endLineExclusive: 1, text: "", isSubtree: false
     )
 
+    XCTAssertTrue(store.sourceEditorImageIsOutsideCorpus(screenshot))
+    XCTAssertFalse(store.sourceEditorImageIsOutsideCorpus(existing))
+
     let imported = await store.importSourceEditorImage(from: screenshot)
     let link = try XCTUnwrap(imported)
-    XCTAssertTrue(link.hasPrefix("[[file:../attachments/"), link)
+    XCTAssertTrue(link.hasPrefix("[[file:../raw/images/"), link)
     XCTAssertTrue(link.hasSuffix("-screenshot-2026-10-02-at-9-28-55-am.png]]"), link)
-    let copied = try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("attachments").path)
+    let imagesPath = root.appendingPathComponent("raw/images").path
+    let copied = try FileManager.default.contentsOfDirectory(atPath: imagesPath)
     XCTAssertEqual(copied.count, 1)
     XCTAssertTrue(FileManager.default.fileExists(atPath: screenshot.path))
 
     let linkedInPlace = await store.importSourceEditorImage(from: existing)
     let inCorpus = try XCTUnwrap(linkedInPlace)
     XCTAssertEqual(inCorpus, "[[file:../images/chart one.png]]")
-    XCTAssertEqual(
-      try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("attachments").path).count,
-      1
-    )
+    XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: imagesPath).count, 1)
+
+    // Declining the copy links the original by its absolute path and copies
+    // nothing.
+    let linkedOriginal = await store.importSourceEditorImage(from: screenshot, copyIntoCorpus: false)
+    let original = try XCTUnwrap(linkedOriginal)
+    let resolvedOriginal = (screenshot.resolvingSymlinksInPath().path as NSString).abbreviatingWithTildeInPath
+    XCTAssertEqual(original, "[[file:\(resolvedOriginal)]]")
+    XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: imagesPath).count, 1)
   }
 }
