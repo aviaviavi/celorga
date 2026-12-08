@@ -75,6 +75,23 @@ A file may set its range with =#+PRIORITIES: HIGHEST LOWEST DEFAULT=, either as 
 
 Priority is stored as the dedicated =priority= headline field. Org's =COMMENT= headline marker is stored as =commented: true= while all source bytes still round-trip unchanged.
 
+* Commented subtrees
+
+- Syntax: the uppercase word =COMMENT= at the start of the headline title, after any TODO keyword and priority cookie. It comes from standard Org, where it means "keep this subtree out of exports".
+
+#+begin_src org
+* COMMENT Sources
+* TODO [#B] COMMENT Draft outline
+#+end_src
+
+The marker applies to the heading and every heading under it. In Celorga:
+
+- =publish document= and the app's share actions remove commented subtrees, so a =COMMENT= heading is the way to keep working notes, sources, or reviewer instructions in a document without sending them to readers.
+- =export html=, the rendered editor view, search, and agenda still include the subtree. They show the =COMMENT= keyword and dim the heading so it stays inspectable.
+- Only the exact word =COMMENT= counts. =Comment Sources=, =* COMMENT:= and a =:COMMENT:= tag are ordinary titles and tags.
+
+Use =COMMENT= only when the subtree should stay out of shared output. To hide a few lines rather than a whole subtree, use a =# = comment line or a =#+begin_comment= block.
+
 * Tags
 
 - Tags are suffixes at headline end: =:tag:= or =:tag1:tag2:=

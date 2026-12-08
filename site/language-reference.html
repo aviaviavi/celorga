@@ -164,6 +164,21 @@ a { text-decoration-thickness: 0.08em; text-underline-offset: 0.15em; }
 <p>Priority is stored as the dedicated <code>priority</code> headline field. Org's <code>COMMENT</code> headline marker is stored as <code>commented: true</code> while all source bytes still round-trip unchanged.</p>
 </section>
 <section class="org2-headline level-1">
+<h1 id="commented-subtrees">Commented subtrees</h1>
+<ul>
+<li><p>Syntax: the uppercase word <code>COMMENT</code> at the start of the headline title, after any TODO keyword and priority cookie. It comes from standard Org, where it means &quot;keep this subtree out of exports&quot;.</p></li>
+</ul>
+<pre class="org2-src language-org" style="padding: 0.9rem 1rem; border: 1px solid rgba(127,127,127,0.28); border-radius: 0.6rem; background: rgba(127,127,127,0.11); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace; font-size: 0.92rem; line-height: 1.28;"><code class="language-org">* COMMENT Sources
+* TODO [#B] COMMENT Draft outline</code></pre>
+<p>The marker applies to the heading and every heading under it. In Celorga:</p>
+<ul>
+<li><p><code>publish document</code> and the app's share actions remove commented subtrees, so a <code>COMMENT</code> heading is the way to keep working notes, sources, or reviewer instructions in a document without sending them to readers.</p></li>
+<li><p><code>export html</code>, the rendered editor view, search, and agenda still include the subtree. They show the <code>COMMENT</code> keyword and dim the heading so it stays inspectable.</p></li>
+<li><p>Only the exact word <code>COMMENT</code> counts. <code>Comment Sources</code>, <code>* COMMENT:</code> and a <code>:COMMENT:</code> tag are ordinary titles and tags.</p></li>
+</ul>
+<p>Use <code>COMMENT</code> only when the subtree should stay out of shared output. To hide a few lines rather than a whole subtree, use a <code># = comment line or a =#+begin_comment</code> block.</p>
+</section>
+<section class="org2-headline level-1">
 <h1 id="tags">Tags</h1>
 <ul>
 <li><p>Tags are suffixes at headline end: <code>:tag:</code> or <code>:tag1:tag2:</code></p></li>

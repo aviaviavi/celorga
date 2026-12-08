@@ -29,6 +29,7 @@ If a native operation appears missing or broken, check the installed version, ca
 - Preserve Org syntax and make the smallest useful plaintext edit.
 - New human-authored documents use `.org`. Do not rename existing files implicitly.
 - Do not write generated Backlinks sections. Backlinks are computed views.
+- A `COMMENT` heading (`* COMMENT Sources`) is standard Org for "keep this subtree out of shared output". `celorga publish document` drops it; `celorga export html`, the editor, search, and agenda still show it, dimmed. Use it only for material readers should not receive.
 - Preview mutating commands first. Add `--apply` only after inspecting the exact target and proposed change.
 - Keep raw imports under `raw/` and generated or review-required work under `views/` or `compiled/` until it is promoted deliberately.
 - Preserve stable `ID`, `AGENT_REF`, `GOAL_REF`, source citations, hashes, review state, and approval identity. Never guess a portable agent or goal reference.
