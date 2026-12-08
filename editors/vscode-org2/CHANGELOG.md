@@ -4,6 +4,19 @@ All notable changes to the Celorga VS Code extension (formerly Org2) are documen
 
 ## Unreleased
 
+## 0.10.4 - 2026-12-08
+
+Celorga 0.10.4 improves shared AI rooms, publishing, and meeting recording.
+
+- Answer choices with a tap on iPhone, and steer active remote turns from the phone.
+- Start chats on a chosen host with the CLI and choose models and reasoning separately for each room agent.
+- Publish documents with working corpus images and richer page metadata; update linked Google Drive documents in one click.
+- Restrict published links by artifact with Google sign-in and show viewers their active account.
+- Record the microphone actually in use and preserve transcription from both meeting tracks.
+- Improve remote agent completion, room navigation, research provenance checks, and encryption settings.
+
+Includes notarized macOS downloads for Apple silicon and Intel, CLI and VS Code updates, and the coordinated iOS TestFlight client.
+
 ## 0.10.3 - 2026-12-02
 
 ## Highlights
