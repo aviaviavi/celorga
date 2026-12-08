@@ -2256,34 +2256,21 @@ struct MobileRemoteThreadView: View {
     return title
   }
 
+  /// Each agent's model and reasoning live in separate submenus. One long
+  /// menu put the reasoning section past the model list, where iOS's
+  /// reversed, scrolling menu hid it behind the header.
   @ViewBuilder
   private func roomModelMenuItems(_ destination: MobileRemoteRoomDestinationConfiguration) -> some View {
-    Button {
-      Task { await remote.setRoomModel(nil, destinationID: destination.destinationID, threadID: threadID) }
+    Menu {
+      roomModelChoices(destination)
     } label: {
-      HStack {
-        Text(destination.models.first(where: \.isDefault).map { "Default (\($0.label))" } ?? "Default model")
-        if destination.model == nil {
-          Image(systemName: "checkmark")
-        }
-      }
+      Label("Model · \(destination.modelLabel)", systemImage: "cpu")
     }
-    if !destination.models.isEmpty {
-      Section("Model") {
-        ForEach(destination.models) { model in
-          Button {
-            Task {
-              await remote.setRoomModel(model.id, destinationID: destination.destinationID, threadID: threadID)
-            }
-          } label: {
-            HStack {
-              Text(model.label)
-              if destination.model == model.id {
-                Image(systemName: "checkmark")
-              }
-            }
-          }
-        }
+    if !destination.reasoningOptions.isEmpty {
+      Menu {
+        roomReasoningChoices(destination)
+      } label: {
+        Label("Reasoning · \(destination.reasoningLabel ?? "Default")", systemImage: "brain")
       }
     }
     if let error = destination.error {
@@ -2296,36 +2283,68 @@ struct MobileRemoteThreadView: View {
     } else if destination.models.isEmpty {
       Text("No models reported")
     }
-    if !destination.reasoningOptions.isEmpty {
-      Section("Reasoning") {
+  }
+
+  @ViewBuilder
+  private func roomModelChoices(_ destination: MobileRemoteRoomDestinationConfiguration) -> some View {
+    Button {
+      Task { await remote.setRoomModel(nil, destinationID: destination.destinationID, threadID: threadID) }
+    } label: {
+      HStack {
+        Text(destination.models.first(where: \.isDefault).map { "Default (\($0.label))" } ?? "Default model")
+        if destination.model == nil {
+          Image(systemName: "checkmark")
+        }
+      }
+    }
+    if !destination.models.isEmpty {
+      Divider()
+      ForEach(destination.models) { model in
         Button {
           Task {
-            await remote.setRoomReasoningEffort(nil, destinationID: destination.destinationID, threadID: threadID)
+            await remote.setRoomModel(model.id, destinationID: destination.destinationID, threadID: threadID)
           }
         } label: {
           HStack {
-            Text("Default reasoning")
-            if destination.reasoningEffort == nil {
+            Text(model.label)
+            if destination.model == model.id {
               Image(systemName: "checkmark")
             }
           }
         }
-        ForEach(destination.reasoningOptions) { option in
-          Button {
-            Task {
-              await remote.setRoomReasoningEffort(
-                option.id,
-                destinationID: destination.destinationID,
-                threadID: threadID
-              )
-            }
-          } label: {
-            HStack {
-              Text(option.label)
-              if destination.reasoningEffort == option.id {
-                Image(systemName: "checkmark")
-              }
-            }
+      }
+    }
+  }
+
+  @ViewBuilder
+  private func roomReasoningChoices(_ destination: MobileRemoteRoomDestinationConfiguration) -> some View {
+    Button {
+      Task {
+        await remote.setRoomReasoningEffort(nil, destinationID: destination.destinationID, threadID: threadID)
+      }
+    } label: {
+      HStack {
+        Text("Default reasoning")
+        if destination.reasoningEffort == nil {
+          Image(systemName: "checkmark")
+        }
+      }
+    }
+    Divider()
+    ForEach(destination.reasoningOptions) { option in
+      Button {
+        Task {
+          await remote.setRoomReasoningEffort(
+            option.id,
+            destinationID: destination.destinationID,
+            threadID: threadID
+          )
+        }
+      } label: {
+        HStack {
+          Text(option.label)
+          if destination.reasoningEffort == option.id {
+            Image(systemName: "checkmark")
           }
         }
       }
