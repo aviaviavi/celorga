@@ -4,31 +4,28 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>OpenOrg</title>
         <item>
-            <title>0.10.3</title>
-            <pubDate>Tue, 01 Dec 2026 22:01:44 -0800</pubDate>
+            <title>0.10.4</title>
+            <pubDate>Tue, 08 Dec 2026 10:17:29 -0800</pubDate>
             <link>https://celorga.io/downloads.html</link>
-            <sparkle:version>0.10.3</sparkle:version>
-            <sparkle:shortVersionString>0.10.3</sparkle:shortVersionString>
+            <sparkle:version>0.10.4</sparkle:version>
+            <sparkle:shortVersionString>0.10.4</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <description sparkle:format="markdown"><![CDATA[## Highlights
+            <description sparkle:format="markdown"><![CDATA[Celorga 0.10.4 improves shared AI rooms, publishing, and meeting recording.
 
-- Start a chat from the iPhone’s Chat tab with photos, dictation, and agent, model, and reasoning controls. The Capture tab is always one tap away, and the sidebar provides pinned files and entries, daily notes, agenda, and approvals.
-- Reach agents on specific Macs and servers from a paired device or shared room. Chat adds Codex Fast mode, more accurate Claude Code model and reasoning choices, Google Antigravity destinations, and a Gemini API preset.
-- Publish a document or PDF as a revocable public link from a user-owned S3-compatible bucket, including Cloudflare R2 or Amazon S3.
-- Resume a stopped meeting recording into the same meeting and transcript. On Mac, pin individual entries, open links in a new tab, and use Command-E to edit the current document.
-- Refresh chats faster on iPhone by fetching only changed conversations, and reduce background storage work on Mac for large chat histories and corpora.
+- Answer choices with a tap on iPhone, and steer active remote turns from the phone.
+- Start chats on a chosen host with the CLI and choose models and reasoning separately for each room agent.
+- Publish documents with working corpus images and richer page metadata; update linked Google Drive documents in one click.
+- Restrict published links by artifact with Google sign-in and show viewers their active account.
+- Record the microphone actually in use and preserve transcription from both meeting tracks.
+- Improve remote agent completion, room navigation, research provenance checks, and encryption settings.
 
-## Install
-
-Choose the Apple Silicon or Intel image for your Mac. Both macOS images are Developer ID-signed, notarized, and stapled. The iPhone beta is distributed separately through TestFlight.
-
-[Full changelog](https://github.com/aviaviavi/celorga/compare/0.10.2...0.10.3)
+Includes notarized macOS downloads for Apple silicon and Intel, CLI and VS Code updates, and the coordinated iOS TestFlight client.
 ]]></description>
-            <enclosure url="https://org2.gateway.scarf.sh/downloads/0.10.3/Celorga.dmg" length="247017431" type="application/octet-stream" sparkle:edSignature="wPRK4JBCjiC+DSEnMp2vLUOuLhdFUjd2JQUPenTdbYUUVzonPtrWlFyJtPqKLUtHUSbekJwKy83rBLd2nGhZAA=="></enclosure>
+            <enclosure url="https://org2.gateway.scarf.sh/downloads/0.10.4/Celorga.dmg" length="247204377" type="application/octet-stream" sparkle:edSignature="9T38e/UqUX4iele071UTmtC/E+v4qDCQ9Vle9U2Rgc80ZGIATfqLSxDvZbvcIiv1m/x6pYJnqkLN09+juVl/Cw=="></enclosure>
         </item>
     </channel>
 </rss><!-- sparkle-signatures:
-edSignature: qSgvFjqvOXcFWSmloVOihiJIBKR9sVqlrSFL5L3PQ+OM62Kxn1X8U5uLEnlDnwm9UxUPfmQuxQAXdFG97ECBCA==
-length: 2458
+edSignature: T1R/bzZ4pYc/1mtr/KxmJgZzkCkpQ5Hi1BP7t+GE74ZyjysJ8d4SEimBHxGy3Y5R9Qlwyb9U7vZyB7DYTgysDA==
+length: 2066
 -->
