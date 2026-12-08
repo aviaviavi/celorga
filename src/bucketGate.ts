@@ -530,10 +530,17 @@ export function gateObjectKey(pathname: string, keyPrefix: string): string | nul
   let key = path.slice(1);
   if (!key) return null;
   if (key.endsWith("/")) key += "index.html";
+  // A share link may omit the file name: /p/ID serves p/ID/index.html.
+  else if (!key.slice(key.lastIndexOf("/") + 1).includes(".")) key += "/index.html";
   if (!/^[A-Za-z0-9._~/-]+$/.test(key)) return null;
   if (key.split("/").some((segment) => segment === "" || segment === "." || segment === "..")) return null;
   if (keyPrefix && !key.startsWith(keyPrefix)) return null;
   return key;
+}
+
+/** Whether a request path names a link without its file name, such as /p/ID. */
+function gateCleanPath(pathname: string): boolean {
+  return !pathname.endsWith("/") && !pathname.slice(pathname.lastIndexOf("/") + 1).includes(".");
 }
 
 const ACCOUNT_PATH = "/_celorga/account";
@@ -594,7 +601,10 @@ async function serveObject(request: Request, url: URL, config: GateConfig, nowSe
   if (!key) return notFoundPage();
   const isHead = request.method === "HEAD";
   // One read per request: the policy comes from the same object version as the body.
-  const object = isHead ? await config.bucket.head(key) : await config.bucket.get(key);
+  const read = (objectKey: string) => (isHead ? config.bucket.head(objectKey) : config.bucket.get(objectKey));
+  let object = await read(key);
+  // A link without a file name may hold a PDF instead of a web page.
+  if (!object && gateCleanPath(url.pathname)) object = await read(key.replace(/index\.html$/, "document.pdf"));
   if (!object) return notFoundPage();
   const body = isHead ? null : (object as GateObjectBody).body;
   const policy = gateAccessPolicy(object.customMetadata, config.defaultAccess);
@@ -710,6 +720,8 @@ function gateInfo(config: GateConfig): Response {
       keyPrefix: config.keyPrefix,
       providers: signInConfigured(config) ? ["google"] : [],
       signIn: signInConfigured(config),
+      // Serves /p/ID for p/ID/index.html or p/ID/document.pdf.
+      cleanUrls: true,
     }),
     {
       status: 200,

@@ -376,6 +376,8 @@ export type BucketGateInfo = {
   keyPrefix: string;
   providers: string[];
   signIn: boolean;
+  /** The gate serves PREFIX/ID without the artifact's file name. */
+  cleanUrls: boolean;
 };
 
 function gateOrigin(target: BucketTarget): string {
@@ -404,7 +406,20 @@ export async function fetchBucketGateInfo(target: BucketTarget, fetchImpl: Bucke
     keyPrefix: String(info.keyPrefix ?? ""),
     providers: Array.isArray(info.providers) ? info.providers.map(String) : [],
     signIn: info.signIn === true,
+    cleanUrls: info.cleanUrls === true,
   };
+}
+
+/**
+ * The address to share for a link. A gate that serves clean URLs at the root
+ * of the public base URL gets PREFIX/ID; a plain bucket needs the full key,
+ * because buckets do not resolve index documents.
+ */
+export function bucketShareUrl(target: BucketTarget, objectId: string, key: string, gate: BucketGateInfo | null): string {
+  const base = new URL(target.publicBaseUrl);
+  const atRoot = base.pathname === "/" || base.pathname === "";
+  if (gate?.cleanUrls && atRoot) return `${target.publicBaseUrl}/${encodeKey(`${target.keyPrefix}${validateBucketObjectId(objectId)}`)}`;
+  return bucketPublicUrl(target, key);
 }
 
 /**
@@ -512,7 +527,9 @@ export async function publishArtifactToBucket(options: {
     access = current?.access;
   }
   access ??= { kind: "public" };
-  if (access.kind === "restricted") await requireBucketGate(options.target, options.fetchImpl);
+  const gate = access.kind === "restricted"
+    ? await requireBucketGate(options.target, options.fetchImpl)
+    : await fetchBucketGateInfo(options.target, options.fetchImpl);
   const uploaded = await putBucketObject(
     options.target,
     options.credentials,
@@ -529,7 +546,7 @@ export async function publishArtifactToBucket(options: {
       await deleteBucketObject(options.target, options.credentials, bucketObjectKey(options.target, objectId, other), options.fetchImpl);
     }
   }
-  const url = bucketPublicUrl(options.target, key);
+  const url = bucketShareUrl(options.target, objectId, key, gate);
   if (access.kind === "restricted") {
     const probe = await probeBucketLinkAccess(url, access, options.fetchImpl);
     if (!probe.ok) {
@@ -567,7 +584,10 @@ export async function setBucketLinkAccess(options: {
 }): Promise<{ destination: "bucket"; action: "access"; objectId: string; key: string; url: string; previousAccess: BucketAccess; access: BucketAccess }> {
   const current = await readBucketLinkAccess(options);
   if (!current) throw new Error(`No artifact is stored for object ${options.objectId}`);
-  if (options.access.kind === "restricted") await requireBucketGate(options.target, options.fetchImpl);
+  const gate = options.access.kind === "restricted"
+    ? await requireBucketGate(options.target, options.fetchImpl)
+    : await fetchBucketGateInfo(options.target, options.fetchImpl);
+  const url = bucketShareUrl(options.target, options.objectId, current.key, gate);
   await replaceBucketObjectMetadata(
     options.target,
     options.credentials,
@@ -577,7 +597,7 @@ export async function setBucketLinkAccess(options: {
     options.fetchImpl,
   );
   if (options.access.kind === "restricted") {
-    const probe = await probeBucketLinkAccess(current.url, options.access, options.fetchImpl);
+    const probe = await probeBucketLinkAccess(url, options.access, options.fetchImpl);
     if (!probe.ok) {
       throw new Error(`The allow-list was stored, but the link answered HTTP ${probe.status} without sign-in. Check the gate before sharing it.`);
     }
@@ -587,7 +607,7 @@ export async function setBucketLinkAccess(options: {
     action: "access",
     objectId: options.objectId,
     key: current.key,
-    url: current.url,
+    url,
     previousAccess: current.access,
     access: options.access,
   };

@@ -303,7 +303,9 @@ try {
   assert.equal(restricted.status, 0, restricted.stderr);
   const restrictedResult = JSON.parse(restricted.stdout).destination;
   assert.deepEqual(restrictedResult.access, { kind: "restricted", allow: ["@example.org", "alice@example.com"] });
-  assert.equal(restrictedResult.url, `${gateBaseUrl}/p/${restrictedResult.objectId}/index.html`);
+  // A gate that serves clean URLs gets the short share link /p/ID.
+  assert.equal(restrictedResult.url, `${gateBaseUrl}/p/${restrictedResult.objectId}`);
+  assert.equal(restrictedResult.key, `p/${restrictedResult.objectId}/index.html`);
   assert.equal(objects.get(restrictedResult.key).metadata["celorga-allow"], "@example.org, alice@example.com");
   const anonymous = await fetch(restrictedResult.url);
   assert.equal(anonymous.status, 401);
@@ -327,6 +329,7 @@ try {
   const keptPdf = await runCli(["publish", "document", "--file", sourcePath, ...gateArgs, "--object-id", restrictedResult.objectId, "--replace-existing", "--pdf-file", pdfPath, "--apply", "--format", "json"], credentials);
   assert.equal(keptPdf.status, 0, keptPdf.stderr);
   const pdfUrl = JSON.parse(keptPdf.stdout).destination.url;
+  assert.equal(pdfUrl, restrictedResult.url, "the link keeps its address when it switches to a PDF");
   assert.equal((await fetch(pdfUrl)).status, 401);
   assert.equal(objects.has(restrictedResult.key), false);
 
@@ -350,7 +353,11 @@ try {
   const madePublic = await runCli(["publish", "bucket", "access", "set", ...accessBase.slice(3), "--public", "--apply", "--format", "json"], credentials);
   assert.equal(madePublic.status, 0, madePublic.stderr);
   assert.equal(objects.get(pdfKey).metadata["celorga-allow"], undefined);
-  assert.equal((await fetch(pdfUrl)).status, 200);
+  const publicPdf = await fetch(pdfUrl);
+  assert.equal(publicPdf.status, 200);
+  assert.match(publicPdf.headers.get("content-type"), /application\/pdf/);
+  // The full key keeps working for links shared before clean URLs.
+  assert.equal((await fetch(`${gateBaseUrl}/${pdfKey}`)).status, 200);
   const needsAccess = await runCli(["publish", "bucket", "access", "set", ...accessBase.slice(3)], credentials);
   assert.match(needsAccess.stderr, /requires --allow/);
   const missingLink = await runCli(["publish", "bucket", "access", "show", "--endpoint", endpoint, "--bucket", "test-bucket", "--public-base-url", gateBaseUrl, "--object-id", "A".repeat(32)], credentials);

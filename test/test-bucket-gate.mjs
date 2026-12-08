@@ -52,6 +52,7 @@ import gateDefault, {
 {
   assert.equal(gateObjectKey("/p/abc/", "p/"), "p/abc/index.html");
   assert.equal(gateObjectKey("/p/abc/document.pdf", "p/"), "p/abc/document.pdf");
+  assert.equal(gateObjectKey("/p/abc", "p/"), "p/abc/index.html");
   assert.equal(gateObjectKey("/other/x.html", "p/"), null);
   assert.equal(gateObjectKey("/other/x.html", ""), "other/x.html");
   assert.equal(gateObjectKey("/p/../secret", "p/"), null);
@@ -223,6 +224,7 @@ bucket.put("private/notes.html", "outside the prefix");
     keyPrefix: "p/",
     providers: ["google"],
     signIn: true,
+    cleanUrls: true,
   });
   assert.equal(typeof gateDefault.fetch, "function", "default export is a Worker module");
 }
@@ -242,6 +244,17 @@ bucket.put("private/notes.html", "outside the prefix");
   assert.equal(head.status, 200);
   assert.equal(head.headers.get("content-length"), String("<h1>Hello world</h1>".length));
   assert.equal(await head.text(), "");
+
+  // Share links may omit the file name.
+  const clean = await request("/p/public1");
+  assert.equal(clean.status, 200);
+  assert.equal(await clean.text(), "<h1>Hello world</h1>");
+  bucket.put("p/pdfonly/document.pdf", "%PDF-1.7 public", { contentType: "application/pdf" });
+  const cleanPdf = await request("/p/pdfonly");
+  assert.equal(cleanPdf.status, 200);
+  assert.equal(cleanPdf.headers.get("content-type"), "application/pdf");
+  assert.equal((await request("/p/pdfonly/")).status, 404, "only a link without a trailing slash falls back to the PDF");
+  assert.equal((await request("/p/missing")).status, 404);
 
   const unsandboxed = await request("/p/public1/", { testEnv: { ...env, SANDBOX_HTML: "false" } });
   assert.equal(unsandboxed.headers.get("content-security-policy"), null);
