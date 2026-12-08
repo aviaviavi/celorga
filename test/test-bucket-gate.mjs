@@ -5,6 +5,7 @@ import gateDefault, {
   formatGateAllowList,
   gateAccessPolicy,
   gateIdentityAllowed,
+  gateAccountBarHtml,
   gateObjectKey,
   parseGateAllowList,
   sanitizeGateReturnPath,
@@ -326,6 +327,10 @@ let janeSession;
   assert.ok(accountHtml.includes("jane@linuxfoundation.org"));
   assert.match(accountHtml, /Switch account/);
   assert.match(accountHtml, /href="\/p\/lf1\/"/);
+  // Restricted pages name the signed-in account instead of a generic label.
+  const bar = gateAccountBarHtml(new URL("https://docs.example.com/p/lf1?x=1"), "jane<b>@linuxfoundation.org");
+  assert.ok(bar.includes("Signed in as jane&#60;b&#62;@linuxfoundation.org"), bar);
+  assert.ok(bar.includes('href="https://docs.example.com/_celorga/account?return=%2Fp%2Flf1%3Fx%3D1"'), bar);
 
   const tokenRequest = google.tokenRequests.at(-1);
   assert.equal(tokenRequest.client_secret, CLIENT_SECRET, "the secret goes only to Google's token endpoint");

@@ -555,15 +555,24 @@ declare const HTMLRewriter: {
   };
 };
 
-function withAccountLink(response: Response, url: URL): Response {
+/**
+ * The bar a restricted page shows its viewer: who they are signed in as, as a
+ * link to the gate's account page. Celorga-published pages allow no scripts
+ * or network access, and whoever runs the gate can already see who signs in,
+ * so naming the account here reveals nothing new.
+ */
+export function gateAccountBarHtml(url: URL, email: string): string {
+  const href = new URL(ACCOUNT_PATH, url.origin);
+  href.searchParams.set("return", url.pathname + url.search);
+  // An absolute URL, independent of the document's base.
+  return `<nav aria-label="Viewer account" style="text-align:right;padding:6px 12px;font:13px system-ui"><a target="_blank" rel="noopener noreferrer" href="${escapeHtml(href.href)}">Signed in as ${escapeHtml(email)}</a></nav>`;
+}
+
+function withAccountLink(response: Response, url: URL, identity: GateIdentity): Response {
   if (typeof HTMLRewriter === "undefined" || !/^text\/html\b/i.test(response.headers.get("content-type") ?? "")) return response;
   response.headers.delete("content-length");
   if (!response.body) return response;
-  const href = new URL(ACCOUNT_PATH, url.origin);
-  href.searchParams.set("return", url.pathname + url.search);
-  // The artifact may contain scripts. Keep personal details on a gate-owned
-  // page and link there using an absolute URL independent of the document base.
-  const link = `<nav aria-label="Viewer account" style="text-align:right;padding:6px 12px;font:13px system-ui"><a target="_blank" rel="noopener noreferrer" href="${escapeHtml(href.href)}">Signed-in account</a></nav>`;
+  const link = gateAccountBarHtml(url, identity.email);
   return new HTMLRewriter().on("body", {
     element(body) { body.prepend(link, { html: true }); },
   }).transform(response);
@@ -619,7 +628,7 @@ async function serveObject(request: Request, url: URL, config: GateConfig, nowSe
   const identity = await readSession(request, config, nowSeconds);
   if (!identity) return deny(signInPage(returnPath));
   if (!gateIdentityAllowed(policy, identity)) return deny(forbiddenPage(identity, returnPath));
-  return withAccountLink(objectResponse(object, body, policy, config), url);
+  return withAccountLink(objectResponse(object, body, policy, config), url, identity);
 }
 
 function callbackUrl(url: URL): string {
