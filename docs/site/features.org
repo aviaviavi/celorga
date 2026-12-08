@@ -60,6 +60,11 @@
         <li><svg class="celorga-logo" aria-hidden="true"><use href="#logo-openrouter"></use></svg>OpenRouter</li>
         <li><svg class="celorga-logo" aria-hidden="true"><use href="#logo-openai"></use></svg>OpenAI-compatible</li>
       </ul>
+    </div>
+    <div class="celorga-feature-media">
+      <figure><img src="assets/screenshots/macos-workspace-runs-review.png?v=20261012c" alt="Celorga Agent Work showing a run's outputs, validation, and a pending approval" loading="lazy" /><figcaption>A delegated run with its outputs and a pending approval.</figcaption></figure>
+    </div>
+    <div class="celorga-feature-more">
       <ul class="celorga-feature-list" id="multi-agent-chat" data-heading-anchors="off">
         <li><strong>Multi-agent rooms</strong>Mention several agents in one thread</li>
         <li><strong>Handoffs</strong>Agents start each other's turns, with a loop limit</li>
@@ -85,9 +90,6 @@
         <li><strong>MCP server</strong>Any MCP client can search your notes</li>
       </ul>
       <p class="celorga-feature-links"><a href="agent-quickstart.html">Connect an agent</a><a href="mcp-and-skills.html">MCP and skills</a></p>
-    </div>
-    <div class="celorga-feature-media">
-      <figure><img src="assets/screenshots/macos-workspace-runs-review.png?v=20261012c" alt="Celorga Agent Work showing a run's outputs, validation, and a pending approval" loading="lazy" /><figcaption>A delegated run with its outputs and a pending approval.</figcaption></figure>
     </div>
   </section>
 

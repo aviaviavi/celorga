@@ -4382,7 +4382,20 @@ html {
   list-style: none;
 }
 
-#content .celorga-feature-copy .celorga-feature-list li {
+/* A story whose list is too long for the copy column puts it in a full-width
+   row under the copy and media, so the intro sits beside the screenshot. */
+#content .celorga-feature-more {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+
+#content .celorga-feature-more .celorga-feature-list {
+  grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
+  margin-top: 0;
+}
+
+#content .celorga-feature-copy .celorga-feature-list li,
+#content .celorga-feature-more .celorga-feature-list li {
   margin: 0;
   padding: 0.5rem 0 0.5rem 0.75rem;
   border-left: 2px solid var(--border);
