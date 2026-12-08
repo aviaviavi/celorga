@@ -47,6 +47,11 @@ The orchestrator:
 
 Use `--through PHASE` for an intentional checkpoint, `--restart` to discard phase and job state, and `--skip-ios` for a tooling-only release. For an iOS release, `--skip-testflight-groups` is the normal browser-first path: it skips only API-driven distribution, not the required browser completion below. Validation retries reuse successful jobs only while the tracked and untracked release inputs retain the same fingerprint. Never use `--restart` merely to retry one failed lane.
 
+Use `--serial` when only one heavy job may run at a time. It disables overlap
+between validation and packaging, runs their jobs sequentially, caps the Node
+suite at two workers, and runs Swift tests without parallel test execution.
+Swift compilation is capped at two jobs for tests and Mac packaging.
+
 ## Resume and repair without duplicate work
 
 1. Resume the existing versioned checkpoint before considering `--restart`. Inspect its completed phases, validation fingerprint, and per-job logs. Restart only when the recorded inputs are stale or the candidate itself changed.

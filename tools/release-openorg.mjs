@@ -120,6 +120,7 @@ export function parseReleaseOptions(args) {
     iosBuild: currentIOSBuild() + 1,
     notesFile: "",
     restart: false,
+    serial: false,
     skipIOS: false,
     skipTestFlightGroups: false,
     through: "verify",
@@ -132,6 +133,7 @@ export function parseReleaseOptions(args) {
       case "--execute": parsed.execute = true; break;
       case "--restart": parsed.restart = true; break;
       case "--clean-build-cache": parsed.cleanBuildCache = true; break;
+      case "--serial": parsed.serial = true; break;
       case "--skip-ios": parsed.skipIOS = true; break;
       case "--skip-testflight-groups": parsed.skipTestFlightGroups = true; break;
       case "--artifacts-dir": parsed.artifactsDir = args[++index] ?? ""; break;
@@ -168,6 +170,7 @@ export function buildReleasePlan(options, baseVersion = currentVersion()) {
     buildCache: releaseBuildCacheRoot(),
     checkpoints: join(artifactsDir, "state.json"),
     execute: options.execute,
+    serial: options.serial,
     ios: options.skipIOS ? null : {
       appId: TESTFLIGHT.appId,
       build: options.iosBuild,
@@ -183,7 +186,8 @@ export function buildReleasePlan(options, baseVersion = currentVersion()) {
       { name: "publish", parallel: ["Git tag workflow + DMGs", ...(options.skipIOS ? [] : ["TestFlight upload + groups"]) ] },
       { name: "sync", parallel: false },
       { name: "verify", parallel: ["npm", "VS Code Marketplace", "GitHub assets", "Scarf redirects", ...(options.skipIOS ? [] : ["TestFlight groups"]) ] },
-    ].slice(0, RELEASE_PHASES.indexOf(options.through) + 1),
+    ].slice(0, RELEASE_PHASES.indexOf(options.through) + 1).map((phase) => options.serial && ["validate", "package"].includes(phase.name)
+      ? { ...phase, serial: phase.parallel, parallel: false, overlapsWith: undefined } : phase),
     safeDefaults: {
       dailyMacAppUntouched: true,
       executeMustBeExplicit: true,
@@ -206,6 +210,7 @@ Examples:
 
 Options:
   --execute                    Mutate, publish, and resume from checkpoints
+  --serial                     Run validation and packaging jobs one at a time
   --restart                    Remove existing phase and job checkpoints before executing
   --clean-build-cache          Discard the persistent Swift release build caches first
   --through PHASE              Stop after preflight|stamp|validate|package|publish|sync|verify
@@ -355,7 +360,11 @@ function runValidationJob(plan, state, fingerprint, key, name, command, args, op
   );
 }
 
-async function runParallel(jobs) {
+export async function runParallel(jobs, serial = false) {
+  if (serial) {
+    for (const job of jobs) await job();
+    return;
+  }
   const results = await Promise.allSettled(jobs.map((job) => job()));
   const failures = results.filter((result) => result.status === "rejected");
   if (failures.length > 0) {
@@ -457,6 +466,7 @@ function swiftTestArgs(plan, selection) {
     "-arm64", "swift", "test",
     "--package-path", "apps/macos/Org2Workspace",
     "--scratch-path", join(plan.buildCache, "swift-tests-arm64"),
+    "-j", "2",
     ...selection,
   ];
 }
@@ -498,7 +508,7 @@ async function runSwiftCorrectnessLane(plan, state, job) {
 
 export function validationJobs(plan, fingerprint, cpuCount = availableParallelism()) {
   // Packaging compiles Swift concurrently, so leave it half of the machine.
-  const nodeWorkers = String(Math.max(2, Math.floor(cpuCount / 2)));
+  const nodeWorkers = plan.serial ? "2" : String(Math.max(2, Math.floor(cpuCount / 2)));
   const swiftWorkers = String(Math.max(1, Math.min(4, Math.floor(cpuCount / 4))));
   return [
     { key: "docs", name: "Documentation contract", command: "npm", args: ["run", "docs:check:built"] },
@@ -513,7 +523,7 @@ export function validationJobs(plan, fingerprint, cpuCount = availableParallelis
     // persistent and private to release validation, which keeps the XCTest
     // runner off the packaging lanes' architecture caches while staying
     // incremental across releases.
-    { key: "swift", name: "Swift suite", command: "/usr/bin/arch", args: swiftTestArgs(plan, ["--parallel", "--num-workers", swiftWorkers, "--skip", SWIFT_TIMING_TESTS]) },
+    { key: "swift", name: "Swift suite", command: "/usr/bin/arch", args: swiftTestArgs(plan, [...(plan.serial ? ["--no-parallel"] : ["--parallel", "--num-workers", swiftWorkers]), "--skip", SWIFT_TIMING_TESTS]) },
   ];
 }
 
@@ -524,7 +534,7 @@ async function validate(plan, _options, state) {
     ? runCheckpointedStep(plan, state, "validate", fingerprint, job.key, job.name, async () => {
       state.stepCheckpoints.validate.swiftIsolatedRetries = await runSwiftCorrectnessLane(plan, state, job);
     })
-    : runValidationJob(plan, state, fingerprint, job.key, job.name, job.command, job.args, job.options))));
+    : runValidationJob(plan, state, fingerprint, job.key, job.name, job.command, job.args, job.options))), plan.serial);
   // Timing budgets are only meaningful without the concurrent lanes' load.
   // The build is already warm, so this costs seconds; one retry absorbs
   // residual packaging load and is logged rather than hidden.
@@ -610,7 +620,7 @@ async function packageArtifacts(plan, options, state) {
     ], () => reusableIOSArchive(archivePath, plan.version, plan.ios.build)));
     writeExportOptions(plan);
   }
-  await runParallel(jobs);
+  await runParallel(jobs, plan.serial);
 }
 
 function releaseFiles(options) {
@@ -1033,7 +1043,7 @@ async function executePlan(plan, options) {
     // Packaging needs only the shared runtime build, not the test results, so
     // it overlaps validation. Nothing is published until both phases pass,
     // and each phase keeps its own checkpoint for resumption.
-    if (phase === "validate" && phases[index + 1] === "package" && !state.completed.package) {
+    if (!plan.serial && phase === "validate" && phases[index + 1] === "package" && !state.completed.package) {
       await buildSharedRuntime(plan, state);
       await runParallel([
         () => runPhase(plan, options, state, "validate", validate),

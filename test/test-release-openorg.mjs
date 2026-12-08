@@ -7,6 +7,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   TESTFLIGHT,
+  runParallel,
   appStoreConnectAuthenticationArguments,
   buildReleasePlan,
   parseReleaseOptions,
@@ -299,5 +300,25 @@ const throughPlan = buildReleasePlan(parseReleaseOptions([
 ]), "0.5.2");
 assert.deepEqual(throughPlan.phases.map((phase) => phase.name), ["preflight", "stamp", "validate"]);
 assert.equal(throughPlan.ios, null);
+
+
+// Serial releases must never overlap job lifetimes or validation/packaging.
+const serialPlan = buildReleasePlan(parseReleaseOptions(["patch", "--serial"]), "0.5.2");
+assert.equal(serialPlan.serial, true);
+assert.equal(serialPlan.phases.find(p => p.name === "validate").parallel, false);
+assert.equal(serialPlan.phases.find(p => p.name === "validate").overlapsWith, undefined);
+const serialJobs = validationJobs({ ...serialPlan, artifactsDir: "/tmp/r", buildCache: "/cache" }, "fp", 32);
+assert.equal(serialJobs.find(j => j.key === "node").args[3], "2");
+assert.ok(serialJobs.find(j => j.key === "swift").args.includes("--no-parallel"));
+assert.equal(serialJobs.find(j => j.key === "swift").args[serialJobs.find(j => j.key === "swift").args.indexOf("-j") + 1], "2");
+let active = 0, maximum = 0;
+await runParallel(Array.from({length: 3}, () => async () => {
+  active++; maximum = Math.max(maximum, active);
+  await new Promise(resolve => setTimeout(resolve, 5)); active--;
+}), true);
+assert.equal(maximum, 1);
+let afterFailure = false;
+await assert.rejects(runParallel([async () => { throw Error("stop"); }, async () => { afterFailure = true; }], true), /stop/);
+assert.equal(afterFailure, false);
 
 console.log("OpenOrg release orchestrator tests passed");

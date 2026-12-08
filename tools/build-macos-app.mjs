@@ -304,6 +304,7 @@ function defaultSwiftBuildArch() {
 }
 
 function swiftBuildArgs(...args) {
+  args.push("-j", "2");
   const scratchArgs = swiftScratchPath ? [...args, "--scratch-path", swiftScratchPath] : args;
   const architectureArgs = swiftBuildArch ? [...scratchArgs, "--arch", swiftBuildArch] : scratchArgs;
   const configurationArgs = swiftBuildConfiguration
