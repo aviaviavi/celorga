@@ -803,7 +803,7 @@ extension WorkspaceStore {
             turnStartPolicy: turnStartPolicy,
             sendOrigin: sendOrigin
           )
-        case .claudeLocal:
+        case .claudeLocal, .claudeRemote:
           reply = try await sendClaudeCodeRequest(
             messages: requestMessages,
             threadID: threadID,
@@ -2061,7 +2061,7 @@ extension WorkspaceStore {
       throw ClaudeCodeError.invalidResponse("choose a Celorga corpus before using Claude Code")
     }
     guard let destination = aiChatDestination(id: destinationID),
-          destination.adapter == .claudeLocal,
+          destination.adapter == .claudeLocal || destination.adapter == .claudeRemote,
           let thread = aiChatThread(threadID, transcriptURL: sendOrigin.transcriptURL),
           let userMessage = messages.last(where: { $0.role == .user }),
           thread.runtime == .claude
@@ -2096,11 +2096,23 @@ extension WorkspaceStore {
       aiChatStatusText = "Connecting to \(destination.name)"
     }
 
-    let claudeWorkspaceContext = sendOrigin.workspaceContext.threadContinuation == nil
+    var claudeWorkspaceContext = sendOrigin.workspaceContext.threadContinuation == nil
       ? sendOrigin.workspaceContext.replacingThreadContinuation(
           aiChatThreadContinuation(for: thread, excludingMessageID: userMessage.id)
         )
       : sendOrigin.workspaceContext
+    let claudeTransport: ClaudeCodeTransport
+    if destination.adapter == .claudeRemote {
+      // Claude Code runs on the SSH host, in that machine's corpus checkout.
+      claudeTransport = .managedRemote(
+        sshHost: destination.endpoint,
+        workspacePath: destination.workspaceRoot
+      )
+      claudeWorkspaceContext = claudeWorkspaceContext
+        .replacingRuntimeCorpusRoot(destination.workspaceRoot)
+    } else {
+      claudeTransport = .local
+    }
     let result: ClaudeCodeTurnResult
     if let claudeSendHandlerForTesting {
       result = try await claudeSendHandlerForTesting(
@@ -2118,13 +2130,15 @@ extension WorkspaceStore {
         ).content,
         systemPrompt: claudeWorkspaceContext.localAgentSystemPrompt(
           runtime: "claude",
-          runtimeTitle: "Claude Code"
+          runtimeTitle: "Claude Code",
+          runtimeFilesystemAccess: destination.adapter == .claudeRemote
         ),
         attachments: requestUserMessage.attachments,
         cwd: corpusRoot,
         model: thread.model(forDestinationID: destinationID),
         reasoningEffort: thread.reasoningEffort(forDestinationID: destinationID),
-        sandboxAccess: codexSandboxAccess
+        sandboxAccess: codexSandboxAccess,
+        transport: claudeTransport
       )
     }
 
@@ -3123,7 +3137,7 @@ extension WorkspaceStore {
         )
       }
       transport = .managedRemote(sshHost: destination.endpoint)
-    case .claudeLocal, .piLocal, .piRemote, .openCodeLocal, .openCodeRemote,
+    case .claudeLocal, .claudeRemote, .piLocal, .piRemote, .openCodeLocal, .openCodeRemote,
          .antigravityLocal, .antigravityRemote,
          .openClaw, .openAI, .anthropic, .openRouter, .ollama, .openAIDot:
       throw CodexAppServerError.invalidResponse("the configured AI destination is not a Codex target")
@@ -3164,6 +3178,13 @@ extension WorkspaceStore {
       return await claudeCodeModels(
         destinationID: destinationID,
         forceReload: forceCodexModelCatalogReload
+      )
+    case .claudeRemote:
+      // This Mac's Claude Code may differ from the remote one or be absent,
+      // so offer the aliases every release accepts, plus a configured model.
+      return Self.directProviderModelOptions(
+        ClaudeCodeClient.fallbackModelOptions,
+        configuredModel: destination.model
       )
     case .piLocal, .piRemote:
       guard let model = destination.model else { return [] }

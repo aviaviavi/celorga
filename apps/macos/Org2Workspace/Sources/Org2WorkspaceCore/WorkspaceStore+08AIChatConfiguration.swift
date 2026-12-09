@@ -2228,7 +2228,7 @@ extension WorkspaceStore {
         return (cached?.reasoningOptions ?? [], cached?.defaultReasoningEffort)
       }
       return (selected.reasoningOptions, selected.defaultReasoningEffort)
-    case .claudeLocal:
+    case .claudeLocal, .claudeRemote:
       return (ClaudeCodeClient.reasoningOptions(forModel: model, in: models), nil)
     case .piLocal, .piRemote, .openCodeLocal, .openCodeRemote:
       return (Self.cliHarnessReasoningOptions, nil)
@@ -2334,7 +2334,7 @@ extension WorkspaceStore {
         reasoningOptions: selected?.reasoningOptions ?? [],
         defaultReasoningEffort: selected?.defaultReasoningEffort
       )
-    case .claudeLocal:
+    case .claudeLocal, .claudeRemote:
       let models = try await remoteModelsForAIChatDestination(thread.destinationID)
       return AIChatRemoteConfiguration(
         models: models,
@@ -3026,9 +3026,11 @@ extension WorkspaceStore {
       return openCodeClientsByDestinationID[target.destinationID]?
         .reattachedTurnAcceptsGuidance(openOrgThreadID: threadID) != false
     case .claude:
-      // Local Claude Code reads guidance from the running turn's input.
+      // Claude Code reads guidance from the running turn's input; over SSH
+      // the remote adapter forwards each line to it.
       return aiChatSteerHandlerForTesting != nil
         || aiChatDestination(id: target.destinationID)?.adapter == .claudeLocal
+        || aiChatDestination(id: target.destinationID)?.adapter == .claudeRemote
     case .pi, .antigravity:
       return aiChatSteerHandlerForTesting != nil
     }

@@ -2515,7 +2515,7 @@ extension WorkspaceStore {
       }
       if let option, !option.supportsReasoning { return [] }
       return cliHarnessReasoningOptions
-    case .claudeLocal:
+    case .claudeLocal, .claudeRemote:
       return ClaudeCodeClient.reasoningOptions(forModel: selectedModel, in: models)
     case .openAI, .anthropic, .openRouter, .ollama, .openAIDot:
       return []
@@ -3144,7 +3144,7 @@ extension WorkspaceStore {
         reasoningOptions = selectedModel?.reasoningOptions ?? []
         defaultReasoningEffort = selectedModel?.defaultReasoningEffort
         resolvedReasoningConfiguration = true
-      case .claudeLocal:
+      case .claudeLocal, .claudeRemote:
         models = try await modelsForAIChatDestination(
           thread.destinationID,
           forceCodexModelCatalogReload: forceModelCatalogReload

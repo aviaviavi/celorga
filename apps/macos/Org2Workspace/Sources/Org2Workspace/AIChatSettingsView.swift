@@ -338,7 +338,7 @@ struct AIChatSettingsView: View {
       switch adapter {
       case .codexLocal, .claudeLocal, .piLocal, .openCodeLocal, .antigravityLocal:
         return !store.aiChatDestinations.contains(where: { $0.adapter == adapter })
-      case .piRemote, .openCodeRemote, .antigravityRemote, .codexManagedRemote,
+      case .claudeRemote, .piRemote, .openCodeRemote, .antigravityRemote, .codexManagedRemote,
            .openClaw, .openAI, .anthropic, .openRouter, .ollama, .openAIDot:
         return true
       case .codexRemote:
@@ -448,7 +448,8 @@ private struct AIChatDestinationEditor: View {
             prompt: Text("~/notes")
           )
         } else if destination.adapter == .piRemote || destination.adapter == .openCodeRemote
-                    || destination.adapter == .antigravityRemote {
+                    || destination.adapter == .antigravityRemote
+                    || destination.adapter == .claudeRemote {
           TextField(
             "SSH host",
             text: $destination.endpoint,
@@ -686,7 +687,8 @@ private struct AIChatDestinationEditor: View {
         || destination.adapter == .codexManagedRemote
         || destination.adapter == .piRemote
         || destination.adapter == .openCodeRemote
-        || destination.adapter == .antigravityRemote),
+        || destination.adapter == .antigravityRemote
+        || destination.adapter == .claudeRemote),
        destination.workspaceRoot.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
       return true
     }
@@ -753,6 +755,8 @@ private struct AIChatDestinationEditor: View {
       return "Starts a local Codex App Server process on this Mac."
     case .claudeLocal:
       return "Starts the locally installed Claude Code CLI and uses its existing Anthropic sign-in. Conversations resume through Claude Code's local session history."
+    case .claudeRemote:
+      return "Runs Claude Code over SSH in the configured corpus workspace, using that machine's Claude Code sign-in. Claude Code must already be installed and signed in on that host; guidance you send while it works reaches the running turn."
     case .piLocal:
       return "Starts the locally installed Pi coding-agent CLI. Conversations resume through Pi's native session history."
     case .piRemote:

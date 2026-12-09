@@ -54,9 +54,9 @@ final class AIChatMachineAgentsTests: XCTestCase {
       AIChatDestinationConfiguration(name: "Remote Pi", mention: "pi-remote", adapter: .piRemote, endpoint: "lab"),
       AIChatDestinationConfiguration(name: "Anthropic", mention: "anthropic", adapter: .anthropic),
     ]
-    // Claude Code has no SSH adapter yet; remote and provider destinations
-    // do not run on this machine.
-    XCTAssertEqual(AIChatMachineAgent.advertisedRuntimes(destinations), ["codex", "openCode"])
+    // Remote and provider destinations do not run on this machine. Claude
+    // Code is reachable over SSH through Remote Claude Code.
+    XCTAssertEqual(AIChatMachineAgent.advertisedRuntimes(destinations), ["claude", "codex", "openCode"])
   }
 
   func testAvailableAgentsAreOnePerHarnessAndMachine() {
@@ -116,21 +116,28 @@ final class AIChatMachineAgentsTests: XCTestCase {
     )
 
     XCTAssertEqual(agents.map(\.id), [
+      "machine.laptop.claude",
       "machine.laptop.codex",
       "machine.studio.codex",
       "machine.studio.pi",
     ])
-    let laptop = agents[0]
+    let laptopClaude = agents[0]
+    XCTAssertEqual(laptopClaude.name, "Claude Code · Laptop")
+    XCTAssertEqual(laptopClaude.mention, "claude-laptop")
+    XCTAssertEqual(laptopClaude.destination.adapter, .claudeRemote)
+    XCTAssertEqual(laptopClaude.destination.endpoint, "builder@laptop.example.ts.net")
+    XCTAssertEqual(laptopClaude.destination.workspaceRoot, "~/notes")
+    let laptop = agents[1]
     XCTAssertEqual(laptop.name, "Codex · Laptop")
     XCTAssertEqual(laptop.mention, "codex-laptop-2")
     XCTAssertFalse(laptop.isOnline)
-    let studioCodex = agents[1]
+    let studioCodex = agents[2]
     XCTAssertTrue(studioCodex.isOnline)
     XCTAssertEqual(studioCodex.mention, "codex-studio")
     XCTAssertEqual(studioCodex.destination.adapter, .codexManagedRemote)
     XCTAssertEqual(studioCodex.destination.endpoint, "builder@studio.example.ts.net")
     XCTAssertEqual(studioCodex.destination.workspaceRoot, "~/notes")
-    XCTAssertEqual(agents[2].destination.adapter, .piRemote)
+    XCTAssertEqual(agents[3].destination.adapter, .piRemote)
 
     XCTAssertEqual(
       AIChatMachineAgent.machineName(

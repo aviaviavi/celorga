@@ -1851,7 +1851,7 @@ extension WorkspaceStore {
     switch destination.adapter {
     case .codexLocal, .codexRemote, .codexManagedRemote, .piLocal, .piRemote,
          .openCodeLocal, .openCodeRemote, .antigravityLocal, .antigravityRemote,
-         .openClaw, .claudeLocal:
+         .openClaw, .claudeLocal, .claudeRemote:
       true
     case .openAI:
       destination.providerPreset != nil

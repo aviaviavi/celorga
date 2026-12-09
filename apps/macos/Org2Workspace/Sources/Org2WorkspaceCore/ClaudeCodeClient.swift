@@ -3,6 +3,8 @@ import os
 
 public enum ClaudeCodeError: LocalizedError, Sendable {
   case executableNotFound
+  case invalidSSHHost
+  case missingRemoteWorkspace
   case launchFailed(String)
   case invalidResponse(String)
   case turnFailed(String)
@@ -12,6 +14,10 @@ public enum ClaudeCodeError: LocalizedError, Sendable {
     switch self {
     case .executableNotFound:
       "Claude Code was not found. Install Claude Code, then sign in with `claude auth login`."
+    case .invalidSSHHost:
+      "Remote Claude Code needs a valid SSH host or ~/.ssh/config alias."
+    case .missingRemoteWorkspace:
+      "Remote Claude Code needs the Celorga corpus path on that machine."
     case .launchFailed(let detail):
       "Could not start Claude Code: \(detail)"
     case .invalidResponse(let detail):
@@ -22,6 +28,13 @@ public enum ClaudeCodeError: LocalizedError, Sendable {
       "Claude Code was stopped."
     }
   }
+}
+
+/// Where a Claude Code turn runs: on this Mac, or on another machine over SSH,
+/// in that machine's checkout of the corpus.
+public enum ClaudeCodeTransport: Equatable, Sendable {
+  case local
+  case managedRemote(sshHost: String, workspacePath: String)
 }
 
 public enum ClaudeCodeEvent: Sendable {
@@ -176,6 +189,7 @@ public actor ClaudeCodeClient {
   public typealias EventHandler = @Sendable (UUID, ClaudeCodeEvent) async -> Void
 
   private let executableURL: URL?
+  private let sshExecutableURL: URL
   private let environment: [String: String]
   private let eventHandler: EventHandler
   private var activeProcesses: [UUID: Process] = [:]
@@ -209,12 +223,14 @@ public actor ClaudeCodeClient {
 
   public init(
     executableURL: URL? = ClaudeCodeClient.resolveExecutableURL(),
+    sshExecutableURL: URL = URL(fileURLWithPath: "/usr/bin/ssh"),
     environment: [String: String] = ProcessInfo.processInfo.environment,
     pendingGuidanceIdleTimeout: Duration = .seconds(30),
     lingeringExitGrace: Duration = .seconds(10),
     eventHandler: @escaping EventHandler
   ) {
     self.executableURL = executableURL
+    self.sshExecutableURL = sshExecutableURL
     self.environment = environment
     self.pendingGuidanceIdleTimeout = pendingGuidanceIdleTimeout
     self.lingeringExitGrace = lingeringExitGrace
@@ -507,6 +523,24 @@ public actor ClaudeCodeClient {
     systemPromptFile: URL,
     attachmentDirectory: URL?
   ) -> [String] {
+    arguments(
+      sessionID: sessionID,
+      model: model,
+      reasoningEffort: reasoningEffort,
+      sandboxAccess: sandboxAccess,
+      systemPromptPath: systemPromptFile.path,
+      attachmentDirectoryPath: attachmentDirectory?.path
+    )
+  }
+
+  nonisolated static func arguments(
+    sessionID: String?,
+    model: String?,
+    reasoningEffort: String? = nil,
+    sandboxAccess: CodexSandboxAccess,
+    systemPromptPath: String,
+    attachmentDirectoryPath: String?
+  ) -> [String] {
     var arguments = [
       "-p",
       // Streaming input keeps stdin open for the turn so guidance typed
@@ -516,7 +550,7 @@ public actor ClaudeCodeClient {
       "--verbose",
       "--include-partial-messages",
       "--permission-mode", permissionMode(for: sandboxAccess),
-      "--append-system-prompt-file", systemPromptFile.path
+      "--append-system-prompt-file", systemPromptPath
     ]
     if let sessionID = normalized(sessionID) {
       arguments.append(contentsOf: ["--resume", sessionID])
@@ -528,11 +562,186 @@ public actor ClaudeCodeClient {
        reasoningOptions.contains(where: { $0.id == effort }) {
       arguments.append(contentsOf: ["--effort", effort])
     }
-    if let attachmentDirectory {
-      arguments.append(contentsOf: ["--add-dir", attachmentDirectory.path])
+    if let attachmentDirectoryPath {
+      arguments.append(contentsOf: ["--add-dir", attachmentDirectoryPath])
     }
     return arguments
   }
+
+  // MARK: Remote Claude Code over SSH
+
+  nonisolated static let systemPromptFilePlaceholder = "__CELORGA_CLAUDE_CONTEXT_FILE__"
+  nonisolated static let attachmentDirectoryPlaceholder = "__CELORGA_CLAUDE_ATTACHMENT_DIR__"
+
+  nonisolated static func validatedSSHHost(_ rawSSHHost: String) throws -> String {
+    let sshHost = rawSSHHost.trimmingCharacters(in: .whitespacesAndNewlines)
+    let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: ".-_@:%[]+"))
+    guard !sshHost.isEmpty,
+          !sshHost.hasPrefix("-"),
+          sshHost.unicodeScalars.allSatisfy({ allowed.contains($0) })
+    else { throw ClaudeCodeError.invalidSSHHost }
+    return sshHost
+  }
+
+  nonisolated static func managedRemoteSSHArguments(sshHost: String) throws -> [String] {
+    [
+      "-T",
+      "-o", "BatchMode=yes",
+      "-o", "ConnectTimeout=15",
+      "-o", "ServerAliveInterval=15",
+      "-o", "ServerAliveCountMax=12",
+      try validatedSSHHost(sshHost),
+      managedRemoteCommand()
+    ]
+  }
+
+  nonisolated static func managedRemoteCommand() -> String {
+    let script = Data(managedRemotePythonBootstrap.utf8).base64EncodedString()
+    return #"exec /bin/sh -lc 'PATH="$HOME/.local/bin:$HOME/.claude/local:/opt/homebrew/bin:/usr/local/bin:$PATH"; export PATH; command -v python3 >/dev/null 2>&1 || { echo "Remote Claude Code requires python3." >&2; exit 127; }; exec python3 -c "import base64;exec(compile(base64.b64decode(\"\#(script)\"),\"<celorga-claude-adapter>\",\"exec\"))"'"#
+  }
+
+  /// The first line Celorga writes to the SSH session: everything the remote
+  /// adapter needs to start Claude Code. Guidance lines follow it unchanged.
+  nonisolated static func remoteRequestLine(
+    workspacePath: String,
+    arguments: [String],
+    systemPrompt: String,
+    message: String,
+    attachments: [AIChatAttachment]
+  ) throws -> Data {
+    let object: [String: Any] = [
+      "workspacePath": workspacePath,
+      "arguments": arguments,
+      "systemPrompt": systemPrompt,
+      "message": message,
+      "attachments": try attachments.map {
+        ["fileName": $0.fileName, "data": try $0.loadData().base64EncodedString()]
+      }
+    ]
+    var data = try JSONSerialization.data(withJSONObject: object, options: [.withoutEscapingSlashes])
+    data.append(0x0A)
+    return data
+  }
+
+  /// Runs on the remote host. It reads the request line, writes the Celorga
+  /// context and attachments to a private temporary directory, starts Claude
+  /// Code in the corpus, and then forwards every further input line (guidance
+  /// typed while the turn runs) to Claude Code's input until Celorga closes
+  /// it. Output goes straight back over SSH.
+  nonisolated static let managedRemotePythonBootstrap = #"""
+import base64
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+
+stdin = sys.stdin.buffer
+header = stdin.readline()
+if not header:
+    sys.stderr.write("Remote Claude Code received no request.\n")
+    sys.exit(65)
+payload = json.loads(header.decode("utf-8"))
+workspace = os.path.expanduser(payload["workspacePath"])
+if not os.path.isabs(workspace) or not os.path.isdir(workspace):
+    sys.stderr.write("Remote Claude Code workspace does not exist: %s\n" % workspace)
+    sys.exit(66)
+
+claude = shutil.which("claude")
+if not claude:
+    for candidate in ("~/.claude/local/claude", "~/.local/bin/claude"):
+        path = os.path.expanduser(candidate)
+        if os.access(path, os.X_OK):
+            claude = path
+            break
+if not claude:
+    sys.stderr.write("Claude Code (claude) was not found on the remote PATH.\n")
+    sys.exit(127)
+
+root = tempfile.mkdtemp(prefix="celorga-claude-")
+status = 1
+try:
+    context_path = os.path.join(root, "openorg-context.txt")
+    with open(context_path, "w", encoding="utf-8") as handle:
+        handle.write(payload.get("systemPrompt", ""))
+    os.chmod(context_path, 0o600)
+
+    attachment_dir = os.path.join(root, "attachments")
+    attachment_paths = []
+    used = set()
+    for index, attachment in enumerate(payload.get("attachments", [])):
+        safe_name = os.path.basename((attachment.get("fileName") or "").strip())
+        if safe_name in ("", ".", ".."):
+            safe_name = "attachment-%d" % (index + 1)
+        base, ext = os.path.splitext(safe_name)
+        unique = safe_name
+        suffix = 2
+        while unique.lower() in used:
+            unique = "%s-%d%s" % (base, suffix, ext)
+            suffix += 1
+        used.add(unique.lower())
+        os.makedirs(attachment_dir, mode=0o700, exist_ok=True)
+        path = os.path.join(attachment_dir, unique)
+        with open(path, "wb") as handle:
+            handle.write(base64.b64decode(attachment["data"]))
+        os.chmod(path, 0o600)
+        attachment_paths.append(path)
+
+    message = payload["message"]
+    if attachment_paths:
+        message += ("\n\nCelorga attached temporary local copies of these files for this turn:\n"
+                    + "\n".join("- " + p for p in attachment_paths)
+                    + "\nRead them when relevant. Do not modify these temporary copies.")
+
+    arguments = []
+    for value in payload["arguments"]:
+        if value == "__CELORGA_CLAUDE_CONTEXT_FILE__":
+            value = context_path
+        elif value == "__CELORGA_CLAUDE_ATTACHMENT_DIR__":
+            value = attachment_dir
+        arguments.append(value)
+
+    process = subprocess.Popen([claude] + arguments, cwd=workspace, stdin=subprocess.PIPE)
+
+    def forward(signum, _frame):
+        if process.poll() is None:
+            process.send_signal(signum)
+    signal.signal(signal.SIGINT, forward)
+    signal.signal(signal.SIGTERM, forward)
+    signal.signal(signal.SIGHUP, forward)
+
+    def send(data):
+        try:
+            process.stdin.write(data)
+            process.stdin.flush()
+            return True
+        except (BrokenPipeError, OSError, ValueError):
+            return False
+
+    def pump():
+        first = json.dumps({"type": "user", "message": {"role": "user", "content": message}}) + "\n"
+        if send(first.encode("utf-8")):
+            for line in iter(stdin.readline, b""):
+                if not send(line):
+                    break
+        try:
+            process.stdin.close()
+        except (BrokenPipeError, OSError, ValueError):
+            pass
+
+    threading.Thread(target=pump, daemon=True).start()
+    code = process.wait()
+    status = 128 - code if code < 0 else code
+finally:
+    shutil.rmtree(root, ignore_errors=True)
+sys.stdout.flush()
+sys.stderr.flush()
+# The input pump may still be blocked reading SSH input; do not wait for it.
+os._exit(status)
+"""#
 
   /// One stream-json input line carrying a user message.
   nonisolated static func userMessageLine(_ text: String) throws -> Data {
@@ -562,9 +771,10 @@ public actor ClaudeCodeClient {
     cwd: URL,
     model: String?,
     reasoningEffort: String? = nil,
-    sandboxAccess: CodexSandboxAccess
+    sandboxAccess: CodexSandboxAccess,
+    transport: ClaudeCodeTransport = .local
   ) async throws -> ClaudeCodeTurnResult {
-    guard let executableURL else { throw ClaudeCodeError.executableNotFound }
+    if transport == .local, executableURL == nil { throw ClaudeCodeError.executableNotFound }
     // Guidance may be written just as Claude Code exits; report that as an
     // error rather than letting a closed pipe terminate Celorga.
     _ = Darwin.signal(SIGPIPE, SIG_IGN)
@@ -581,33 +791,57 @@ public actor ClaudeCodeClient {
     )
     defer { try? FileManager.default.removeItem(at: temporaryRoot) }
 
-    let systemPromptURL = temporaryRoot.appendingPathComponent("openorg-context.txt")
-    try systemPrompt.write(to: systemPromptURL, atomically: true, encoding: .utf8)
-    try? FileManager.default.setAttributes(
-      [.posixPermissions: 0o600],
-      ofItemAtPath: systemPromptURL.path
-    )
-    let materialized = try Self.materializeAttachments(attachments, under: temporaryRoot)
-    let effectiveMessage = Self.message(message, attachmentURLs: materialized.urls)
-
     let process = Process()
     let standardInput = Pipe()
     let standardOutput = Pipe()
     let standardError = Pipe()
-    process.executableURL = executableURL
-    process.arguments = Self.arguments(
-      sessionID: existingSessionID,
-      model: model,
-      reasoningEffort: reasoningEffort,
-      sandboxAccess: sandboxAccess,
-      systemPromptFile: systemPromptURL,
-      attachmentDirectory: materialized.directory
-    )
-    process.currentDirectoryURL = cwd.standardizedFileURL
-    process.environment = LocalAgentExecutableLocator.processEnvironment(
-      environment,
-      executableURL: executableURL
-    )
+    let firstInput: Data
+    switch transport {
+    case .local:
+      guard let executableURL else { throw ClaudeCodeError.executableNotFound }
+      let systemPromptURL = temporaryRoot.appendingPathComponent("openorg-context.txt")
+      try systemPrompt.write(to: systemPromptURL, atomically: true, encoding: .utf8)
+      try? FileManager.default.setAttributes(
+        [.posixPermissions: 0o600],
+        ofItemAtPath: systemPromptURL.path
+      )
+      let materialized = try Self.materializeAttachments(attachments, under: temporaryRoot)
+      process.executableURL = executableURL
+      process.arguments = Self.arguments(
+        sessionID: existingSessionID,
+        model: model,
+        reasoningEffort: reasoningEffort,
+        sandboxAccess: sandboxAccess,
+        systemPromptFile: systemPromptURL,
+        attachmentDirectory: materialized.directory
+      )
+      process.currentDirectoryURL = cwd.standardizedFileURL
+      process.environment = LocalAgentExecutableLocator.processEnvironment(
+        environment,
+        executableURL: executableURL
+      )
+      firstInput = try Self.userMessageLine(Self.message(message, attachmentURLs: materialized.urls))
+    case .managedRemote(let sshHost, let workspacePath):
+      let workspacePath = workspacePath.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !workspacePath.isEmpty else { throw ClaudeCodeError.missingRemoteWorkspace }
+      process.executableURL = sshExecutableURL
+      process.arguments = try Self.managedRemoteSSHArguments(sshHost: sshHost)
+      process.environment = environment
+      firstInput = try Self.remoteRequestLine(
+        workspacePath: workspacePath,
+        arguments: Self.arguments(
+          sessionID: existingSessionID,
+          model: model,
+          reasoningEffort: reasoningEffort,
+          sandboxAccess: sandboxAccess,
+          systemPromptPath: Self.systemPromptFilePlaceholder,
+          attachmentDirectoryPath: attachments.isEmpty ? nil : Self.attachmentDirectoryPlaceholder
+        ),
+        systemPrompt: systemPrompt,
+        message: message,
+        attachments: attachments
+      )
+    }
     process.standardInput = standardInput
     process.standardOutput = standardOutput
     process.standardError = standardError
@@ -620,7 +854,7 @@ public actor ClaudeCodeClient {
     activeProcesses[openOrgThreadID] = process
     let inputToken = UUID()
     do {
-      try standardInput.fileHandleForWriting.write(contentsOf: Self.userMessageLine(effectiveMessage))
+      try standardInput.fileHandleForWriting.write(contentsOf: firstInput)
     } catch {
       process.terminate()
       activeProcesses.removeValue(forKey: openOrgThreadID)

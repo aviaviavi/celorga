@@ -93,6 +93,7 @@ try {
     id: "builtin.antigravity", name: "Antigravity", mention: "antigravity", adapter: "antigravityLocal", endpoint: "", agentID: "", workspaceRoot: "", isEnabled: true,
   });
   assert.equal(validateServerConfiguration({ ...config, destinations: [{ ...config.destinations[0], adapter: "antigravityRemote" }] }, configFile).destinations[0].adapter, "antigravityRemote");
+  assert.equal(validateServerConfiguration({ ...config, destinations: [{ ...config.destinations[0], adapter: "claudeRemote" }] }, configFile).destinations[0].adapter, "claudeRemote");
   assert.equal(validateServerConfiguration(config, configFile).hostRef, "press");
   const legacyConfig = { ...config };
   delete legacyConfig.localAgentFilesystemAccess;

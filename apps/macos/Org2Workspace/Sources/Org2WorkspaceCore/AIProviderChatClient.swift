@@ -187,7 +187,7 @@ public struct AIProviderChatClient: Sendable {
       }.joined(separator: "\n")
     case .ollama:
       reply = (object["message"] as? [String: Any])?["content"] as? String
-    case .codexLocal, .claudeLocal, .piLocal, .piRemote,
+    case .codexLocal, .claudeLocal, .claudeRemote, .piLocal, .piRemote,
          .openCodeLocal, .openCodeRemote, .antigravityLocal, .antigravityRemote,
          .codexRemote, .codexManagedRemote, .openClaw, .openAIDot:
       throw AIProviderChatError.unsupportedAdapter(settings.adapter.rawValue)
@@ -202,7 +202,7 @@ public struct AIProviderChatClient: Sendable {
     case .openAI, .openRouter: "chat/completions"
     case .anthropic: "messages"
     case .ollama: "chat"
-    case .codexLocal, .claudeLocal, .piLocal, .piRemote,
+    case .codexLocal, .claudeLocal, .claudeRemote, .piLocal, .piRemote,
          .openCodeLocal, .openCodeRemote, .antigravityLocal, .antigravityRemote,
          .codexRemote, .codexManagedRemote, .openClaw, .openAIDot: ""
     }
@@ -227,7 +227,7 @@ public struct AIProviderChatClient: Sendable {
       if let apiKey = settings.apiKey {
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
       }
-    case .codexLocal, .claudeLocal, .piLocal, .piRemote,
+    case .codexLocal, .claudeLocal, .claudeRemote, .piLocal, .piRemote,
          .openCodeLocal, .openCodeRemote, .antigravityLocal, .antigravityRemote,
          .codexRemote, .codexManagedRemote, .openClaw, .openAIDot:
       break
@@ -264,7 +264,7 @@ public struct AIProviderChatClient: Sendable {
         "messages": [["role": "system", "content": system]] + (try messages.map { try ollamaMessage($0) }),
         "stream": false,
       ]
-    case .codexLocal, .claudeLocal, .piLocal, .piRemote,
+    case .codexLocal, .claudeLocal, .claudeRemote, .piLocal, .piRemote,
          .openCodeLocal, .openCodeRemote, .antigravityLocal, .antigravityRemote,
          .codexRemote, .codexManagedRemote, .openClaw, .openAIDot:
       return [:]

@@ -117,7 +117,8 @@ public struct AIChatMachineAgent: Identifiable, Equatable, Sendable {
     case .openCode: .openCodeRemote
     case .pi: .piRemote
     case .antigravity: .antigravityRemote
-    case .claude, .openClaw: nil
+    case .claude: .claudeRemote
+    case .openClaw: nil
     }
   }
 
@@ -128,6 +129,7 @@ public struct AIChatMachineAgent: Identifiable, Equatable, Sendable {
     case .openCodeRemote: .openCodeLocal
     case .piRemote: .piLocal
     case .antigravityRemote: .antigravityLocal
+    case .claudeRemote: .claudeLocal
     default: nil
     }
   }
@@ -171,7 +173,7 @@ public struct AIChatMachineAgent: Identifiable, Equatable, Sendable {
 
   static func isSSHHarness(_ adapter: AIChatDestinationAdapter) -> Bool {
     switch adapter {
-    case .codexManagedRemote, .openCodeRemote, .piRemote, .antigravityRemote: true
+    case .codexManagedRemote, .openCodeRemote, .piRemote, .antigravityRemote, .claudeRemote: true
     default: false
     }
   }

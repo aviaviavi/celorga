@@ -3870,6 +3870,7 @@ public enum AIChatRuntime: String, CaseIterable, Codable, Identifiable, Sendable
 public enum AIChatDestinationAdapter: String, CaseIterable, Codable, Identifiable, Sendable {
   case codexLocal
   case claudeLocal
+  case claudeRemote
   case piLocal
   case piRemote
   case openCodeLocal
@@ -3890,7 +3891,7 @@ public enum AIChatDestinationAdapter: String, CaseIterable, Codable, Identifiabl
   public var runtime: AIChatRuntime {
     switch self {
     case .codexLocal, .codexRemote, .codexManagedRemote: .codex
-    case .claudeLocal: .claude
+    case .claudeLocal, .claudeRemote: .claude
     case .piLocal, .piRemote: .pi
     case .openCodeLocal, .openCodeRemote: .openCode
     case .antigravityLocal, .antigravityRemote: .antigravity
@@ -3902,6 +3903,7 @@ public enum AIChatDestinationAdapter: String, CaseIterable, Codable, Identifiabl
     switch self {
     case .codexLocal: "Local Codex"
     case .claudeLocal: "Local Claude Code"
+    case .claudeRemote: "Remote Claude Code over SSH"
     case .piLocal: "Local Pi"
     case .piRemote: "Remote Pi over SSH"
     case .openCodeLocal: "Local OpenCode"
@@ -3922,7 +3924,7 @@ public enum AIChatDestinationAdapter: String, CaseIterable, Codable, Identifiabl
   public var systemImage: String {
     switch self {
     case .codexLocal, .codexRemote, .codexManagedRemote: AIChatRuntime.codex.systemImage
-    case .claudeLocal: AIChatRuntime.claude.systemImage
+    case .claudeLocal, .claudeRemote: AIChatRuntime.claude.systemImage
     case .piLocal, .piRemote: AIChatRuntime.pi.systemImage
     case .openCodeLocal, .openCodeRemote: AIChatRuntime.openCode.systemImage
     case .antigravityLocal, .antigravityRemote: AIChatRuntime.antigravity.systemImage
@@ -3938,7 +3940,7 @@ public enum AIChatDestinationAdapter: String, CaseIterable, Codable, Identifiabl
   public var isDirectProvider: Bool {
     switch self {
     case .openAI, .anthropic, .openRouter, .ollama: true
-    case .codexLocal, .claudeLocal, .piLocal, .piRemote,
+    case .codexLocal, .claudeLocal, .claudeRemote, .piLocal, .piRemote,
          .openCodeLocal, .openCodeRemote, .antigravityLocal, .antigravityRemote,
          .codexRemote, .codexManagedRemote, .openClaw, .openAIDot: false
     }
@@ -3947,7 +3949,7 @@ public enum AIChatDestinationAdapter: String, CaseIterable, Codable, Identifiabl
   public var requiresAPIKey: Bool {
     switch self {
     case .openAI, .anthropic, .openRouter: true
-    case .codexLocal, .claudeLocal, .piLocal, .piRemote,
+    case .codexLocal, .claudeLocal, .claudeRemote, .piLocal, .piRemote,
          .openCodeLocal, .openCodeRemote, .antigravityLocal, .antigravityRemote,
          .codexRemote, .codexManagedRemote, .openClaw, .ollama, .openAIDot: false
     }
@@ -3960,7 +3962,7 @@ public enum AIChatDestinationAdapter: String, CaseIterable, Codable, Identifiabl
     case .openRouter: "https://openrouter.ai/api/v1"
     case .ollama: "http://127.0.0.1:11434/api"
     case .openAIDot: OpenAIDotChatClient.defaultBaseURL
-    case .codexLocal, .claudeLocal, .piLocal, .piRemote,
+    case .codexLocal, .claudeLocal, .claudeRemote, .piLocal, .piRemote,
          .openCodeLocal, .openCodeRemote, .antigravityLocal, .antigravityRemote,
          .codexRemote, .codexManagedRemote, .openClaw: ""
     }
@@ -3970,6 +3972,7 @@ public enum AIChatDestinationAdapter: String, CaseIterable, Codable, Identifiabl
     switch self {
     case .codexLocal: "Codex"
     case .claudeLocal: "Claude Code"
+    case .claudeRemote: "Remote Claude Code"
     case .piLocal: "Pi"
     case .piRemote: "Remote Pi"
     case .openCodeLocal: "OpenCode"
@@ -3991,6 +3994,7 @@ public enum AIChatDestinationAdapter: String, CaseIterable, Codable, Identifiabl
     switch self {
     case .codexLocal: "codex"
     case .claudeLocal: "claude"
+    case .claudeRemote: "claude-remote"
     case .piLocal: "pi"
     case .piRemote: "pi-remote"
     case .openCodeLocal: "opencode"
@@ -4259,6 +4263,7 @@ public struct AIChatDestinationConfiguration: Identifiable, Hashable, Codable, S
       && adapter != .piRemote && adapter != .openCodeLocal
       && adapter != .openCodeRemote && adapter != .antigravityLocal
       && adapter != .antigravityRemote && adapter != .codexManagedRemote
+      && adapter != .claudeRemote
       && adapter != .openAIDot
   }
 
@@ -4269,7 +4274,7 @@ public struct AIChatDestinationConfiguration: Identifiable, Hashable, Codable, S
   public var harnessHostName: String? {
     let rawHost: String?
     switch adapter {
-    case .piRemote, .openCodeRemote, .antigravityRemote, .codexManagedRemote:
+    case .claudeRemote, .piRemote, .openCodeRemote, .antigravityRemote, .codexManagedRemote:
       rawHost = Self.sshHostName(endpoint)
     case .codexRemote, .openClaw:
       rawHost = URL(string: endpoint)?.host
