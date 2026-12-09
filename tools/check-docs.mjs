@@ -208,6 +208,13 @@ for (const block of homeStyles.matchAll(/@keyframes\s+([\w-]+)\s*\{((?:[^{}]|\{[
     fail(`homepage motion must not fade elements in on load (@keyframes ${block[1]} starts at opacity 0)`);
   }
 }
+// Feature scenes loop inside a shared bento row. Avi saw (2026-12-08) the
+// publish scene's redaction collapse its lines and shrink the whole row each
+// loop, so timeline scenes must hold their tallest frame.
+const homeMotion = fs.readFileSync(path.join(repoRoot, "docs/site/assets/home-motion.js"), "utf8");
+if (!/new ResizeObserver\([\s\S]*?scene\.style\.minHeight\s*=\s*`\$\{height\}px`/.test(homeMotion)) {
+  fail("homepage timeline scenes must keep their tallest height so looping animations do not resize the bento row");
+}
 if (!/<h2\s+id="[^"]+">/.test(features)) {
   fail("features page sections must use addressable level-two headings");
 }

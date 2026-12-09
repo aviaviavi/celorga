@@ -121,6 +121,23 @@
       }, loop));
     };
     reset();
+    // Hold each scene at its tallest frame. Publish redaction collapses lines,
+    // and a scene that shrinks mid-loop resizes its whole bento row, so the
+    // neighboring cards would grow and shrink with the animation.
+    let width = 0;
+    let tallest = 0;
+    new ResizeObserver(() => {
+      if (scene.clientWidth !== width) {
+        width = scene.clientWidth;
+        tallest = 0;
+        scene.style.minHeight = "";
+      }
+      const height = scene.offsetHeight;
+      if (height > tallest) {
+        tallest = height;
+        scene.style.minHeight = `${height}px`;
+      }
+    }).observe(scene);
     whenVisible(scene, () => timers.length || play(), () => {
       clear();
       reset();
