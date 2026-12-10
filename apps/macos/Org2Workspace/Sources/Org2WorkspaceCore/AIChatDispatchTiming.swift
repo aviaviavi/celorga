@@ -35,3 +35,15 @@ enum AIChatSteerDiagnostics {
     logger.notice("steer\(message, privacy: .public) in \(threadID.uuidString.lowercased(), privacy: .public) queued as a follow-up: \(reason, privacy: .public)")
   }
 }
+
+/// Why a send this host accepted from the inbox (`celorga thread send` or
+/// `thread create`) did not start a turn right away. Read it with:
+///
+///     log show --last 1d --predicate 'subsystem == "org.org2.workspace" AND category == "AIChatInbox"'
+enum AIChatInboxDiagnostics {
+  static let logger = Logger(subsystem: "org.org2.workspace", category: "AIChatInbox")
+
+  static func notStarted(_ messageID: UUID, threadID: UUID, reason: String) {
+    logger.notice("inbox send \(messageID.uuidString.lowercased(), privacy: .public) in \(threadID.uuidString.lowercased(), privacy: .public) did not start: \(reason, privacy: .public)")
+  }
+}

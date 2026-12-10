@@ -100,6 +100,24 @@ final class AIChatCreateThreadInboxTests: XCTestCase {
     XCTAssertEqual(store.aiChatThreads.filter { $0.id == threadID }.count, 1)
   }
 
+  /// On a server, a synced-transcript refresh during the durable save
+  /// re-imports the new chat and files its not-yet-queued prompt as another
+  /// host's work. The accepted prompt must still start (2026-12-09: three
+  /// `thread create --host press-trial` chats stayed `sending` forever).
+  @MainActor
+  func testAcceptedPromptStartsEvenIfARefreshMarkedItForeign() async throws {
+    let (store, root, _, recorder) = try fixture()
+    let threadID = UUID()
+    let messageID = UUID()
+    _ = try writeCreate(root: root, threadID: threadID, messageID: messageID,
+                        hostRef: store.aiChatHostIdentity.ref)
+    store.aiChatForeignPendingMessageIDs.insert(messageID)
+    await store.drainAIChatInbox()
+    try await waitForReply(store, threadID: threadID)
+    let calls = await recorder.messageIDs
+    XCTAssertEqual(calls, [messageID])
+  }
+
   @MainActor
   func testCreateRequestWithoutPromptOnlyCreatesTheChat() async throws {
     let (store, root, _, recorder) = try fixture()

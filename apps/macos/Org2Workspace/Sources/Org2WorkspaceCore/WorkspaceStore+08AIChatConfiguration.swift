@@ -1063,19 +1063,35 @@ extension WorkspaceStore {
           errorText = "AI chat send retained: \(error.localizedDescription)"
           continue
         }
-        if let accepted = aiChatMessages(for: thread.id).first(where: { $0.id == envelope.id }),
+        let accepted = aiChatMessages(for: thread.id).first(where: { $0.id == envelope.id })
+        if let accepted,
            accepted.deliveryStatus == .sending,
-           accepted.provenance?.executionHostRef == aiChatHostIdentity.ref,
-           !aiChatForeignPendingMessageIDs.contains(envelope.id),
-           !aiChatDispatchedUserMessageIDs.contains(envelope.id),
-           !aiChatPendingUserMessageIDs(for: thread.id).contains(envelope.id) {
-          enqueueAIChatUserMessage(envelope.id, in: thread.id)
+           accepted.provenance?.executionHostRef == aiChatHostIdentity.ref {
+          // This host just accepted the send to run it. A synced-transcript
+          // refresh during the durable save above re-imports the new chat and
+          // files its not-yet-queued message as another host's work; without
+          // this the turn never started and the message stayed `sending`.
+          aiChatForeignPendingMessageIDs.remove(envelope.id)
+          if !aiChatDispatchedUserMessageIDs.contains(envelope.id),
+             !aiChatPendingUserMessageIDs(for: thread.id).contains(envelope.id) {
+            enqueueAIChatUserMessage(envelope.id, in: thread.id)
+          }
         }
+        let ownerID = aiChatThread(withID: thread.id)?.pendingTurn?.dispatchOwnerID
         if aiChatPendingUserMessageIDs(for: thread.id).contains(envelope.id),
            !drainingAIChatThreadIDs.contains(thread.id),
-           thread.pendingTurn?.dispatchOwnerID == nil
-             || thread.pendingTurn?.dispatchOwnerID == Self.aiChatDispatchOwnerID {
+           ownerID == nil || ownerID == Self.aiChatDispatchOwnerID {
           Task { @MainActor [weak self] in await self?.drainAIChatSendQueue(for: thread.id) }
+        } else if accepted?.deliveryStatus == .sending,
+                  !aiChatDispatchedUserMessageIDs.contains(envelope.id) {
+          AIChatInboxDiagnostics.notStarted(
+            envelope.id,
+            threadID: thread.id,
+            reason: "pending=\(aiChatPendingUserMessageIDs(for: thread.id).contains(envelope.id)) "
+              + "draining=\(drainingAIChatThreadIDs.contains(thread.id)) "
+              + "executionHost=\(accepted?.provenance?.executionHostRef ?? "none") "
+              + "owner=\(ownerID ?? "none")"
+          )
         }
         continue
       }
