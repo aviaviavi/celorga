@@ -95,6 +95,9 @@ extension WorkspaceStore {
       : nil
 
     statusText = "\(status.label) -> \(target.title)"
+    // The entry pane keeps showing this heading while the selection moves on,
+    // so play the same TODO animation as a change made in the document view.
+    emitRenderedEntryEffect(OrgHTMLEntryEffect.todoChange(for: status), file: target.file, line: target.line)
     optimisticallyUpdateAgendaItem(id: target.agendaItemID, todo: status.label)
     if let nextSelection {
       cancelEntryPreviewWorkForAgendaKeyboardAdvance()
@@ -161,12 +164,14 @@ extension WorkspaceStore {
             for: mutation.target,
             context: mutation.context
           )
+          emitRenderedEntryEffect(.settle, file: mutation.target.file, line: mutation.target.line)
           guard isCurrentDocumentCorpusContext(mutation.context) else { continue }
           if newStatus != mutation.status.label {
             optimisticallyUpdateAgendaItem(id: mutation.target.agendaItemID, todo: newStatus)
           }
           invalidateCanonicalDocumentCache(for: mutation.target.file)
         } catch {
+          emitRenderedEntryEffect(.revert, file: mutation.target.file, line: mutation.target.line)
           guard isCurrentDocumentCorpusContext(mutation.context) else { continue }
           errorText = error.localizedDescription
           statusText = "TODO update failed"

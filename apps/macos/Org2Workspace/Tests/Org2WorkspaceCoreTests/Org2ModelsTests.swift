@@ -14452,6 +14452,45 @@ final class Org2ModelsTests: XCTestCase {
   }
 
   @MainActor
+  func testAgendaDoneKeyPlaysRenderedEntryAnimation() async throws {
+    let root = FileManager.default.temporaryDirectory
+      .appendingPathComponent("org2-workspace-agenda-done-effect-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let note = root.appendingPathComponent("agenda-done-effect.org")
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.dateFormat = "yyyy-MM-dd EEE"
+    let today = formatter.string(from: Date())
+    try """
+    * TODO First task
+    SCHEDULED: <\(today)>
+
+    * TODO Second task
+    SCHEDULED: <\(today)>
+    """.write(to: note, atomically: true, encoding: .utf8)
+
+    let store = try WorkspaceStore(cli: Org2CLI(repoRoot: Org2CLI.defaultRepoRoot()))
+    store.setCorpusRoot(root)
+    await store.refreshAgenda()
+    let first = try XCTUnwrap(store.visibleAgendaItems.first { $0.headline == "First task" })
+    store.selectAgendaItem(first)
+
+    XCTAssertTrue(store.handleWorkspaceKeyDown(keyDown(characters: "d", keyCode: 2)))
+    let effect = try XCTUnwrap(store.renderedEntryEffects.last { $0.file == first.file && $0.line == first.lineForEditor })
+    guard case .todo(let keyword, let state, _) = effect.change else {
+      return XCTFail("Expected a TODO animation, got \(effect.change)")
+    }
+    XCTAssertEqual(keyword, "DONE")
+    XCTAssertEqual(state, .done)
+
+    try await waitForCondition(timeout: 10) {
+      store.renderedEntryEffects.contains { $0.line == first.lineForEditor && $0.change == .settle }
+    }
+    XCTAssertTrue(try String(contentsOf: note, encoding: .utf8).contains("* DONE First task"))
+  }
+
+  @MainActor
   func testAgendaRefreshCannotRestoreRowsDuringRepeatedDoneBurst() async throws {
     let root = FileManager.default.temporaryDirectory
       .appendingPathComponent("org2-workspace-agenda-done-refresh-barrier-\(UUID().uuidString)", isDirectory: true)
