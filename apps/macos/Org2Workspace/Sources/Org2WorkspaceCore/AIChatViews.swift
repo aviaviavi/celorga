@@ -3511,7 +3511,7 @@ struct AIChatComposerView: View {
             text: visibleDraftBinding,
             recognizedMentions: AIChatDestinationRouting.recognizedMentionTokens(
               destinations: store.aiChatDestinations
-            ),
+            ) + AIChatFileMention.tokens(inDraft: localDraft),
             focusOnAppear: focusOnAppear,
             moveCursorToEndRequest: moveComposerCursorToEndRequest,
             onReturn: handleReturn,
@@ -4660,10 +4660,14 @@ struct AIChatComposerView: View {
         destination.completingMention(in: presentation.userText)
       )
     case .corpusFile(let file):
-      let draftWithoutMention = presentation.replacingUserText(
-        AIChatMentionSuggestion.removingActiveMention(in: presentation.userText)
+      let draftKeepingMention = presentation.replacingUserText(
+        AIChatFileMention.completing(
+          file,
+          in: presentation.userText,
+          reservedTokens: AIChatDestinationRouting.recognizedMentionTokens(destinations: store.aiChatDestinations)
+        )
       )
-      localDraft = store.aiChatDraftByAddingCorpusFileContext(file, to: draftWithoutMention)
+      localDraft = store.aiChatDraftByAddingCorpusFileContext(file, to: draftKeepingMention)
     case .dailyNote(_, let file):
       let draftWithoutMention = presentation.replacingUserText(
         AIChatComposerMentionSuggestion.removingActiveDateMention(in: presentation.userText)
@@ -4915,6 +4919,47 @@ struct AIChatMentionSuggestion: Identifiable, Equatable {
       return nil
     }
     return atIndex..<text.endIndex
+  }
+}
+
+/// A corpus file picked from the composer's @ suggestions. The typed
+/// `@name` stays in the message as writing, highlighted like an agent
+/// mention, and the file is also attached as context.
+enum AIChatFileMention {
+  /// The mention token for a file: its name without the extension, when that
+  /// reads as a single mention word.
+  static func token(for fileName: String) -> String? {
+    let stem = (fileName as NSString).deletingPathExtension
+    guard let first = stem.unicodeScalars.first,
+          CharacterSet.alphanumerics.contains(first),
+          stem.unicodeScalars.allSatisfy({
+            ($0.isASCII && CharacterSet.alphanumerics.contains($0)) || $0 == "-" || $0 == "_"
+          })
+    else { return nil }
+    return stem
+  }
+
+  /// Completes the active `@query` to `@name `. Keeps the typed text when the
+  /// name is not a single word, and drops it (the previous behavior) when the
+  /// name would read as an agent mention and route the message.
+  static func completing(_ file: CorpusFile, in text: String, reservedTokens: [String]) -> String {
+    guard let query = AIChatMentionSuggestion.activeMentionQuery(in: text) else { return text }
+    let base = AIChatMentionSuggestion.removingActiveMention(in: text)
+    let word = token(for: file.name) ?? query
+    guard !word.isEmpty, !reservedTokens.contains(word.lowercased()) else { return base }
+    return base + "@\(word) "
+  }
+
+  /// Lowercased tokens of the files attached to a draft, for highlighting.
+  static func tokens(inDraft draft: String) -> [String] {
+    AIChatContextPresentation(draft).contexts.compactMap { context in
+      guard context.kind == "selected file" else { return nil }
+      var path = context.reference
+      if let colon = path.lastIndex(of: ":"), path[path.index(after: colon)...].allSatisfy(\.isNumber) {
+        path = String(path[..<colon])
+      }
+      return token(for: (path as NSString).lastPathComponent)?.lowercased()
+    }
   }
 }
 

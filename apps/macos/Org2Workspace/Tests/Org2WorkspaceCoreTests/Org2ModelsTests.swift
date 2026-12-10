@@ -9045,6 +9045,28 @@ final class Org2ModelsTests: XCTestCase {
     let duplicateDraft = store.aiChatDraftByAddingCorpusFileContext(file, to: firstDraft)
     XCTAssertEqual(duplicateDraft, firstDraft)
     XCTAssertEqual(AIChatContextPresentation(duplicateDraft).contexts.count, 1)
+
+    // Picking the file keeps the typed @mention in the writing, completed to
+    // the file name, and highlights it like an agent mention.
+    let typed = "Compare with @exam"
+    let kept = AIChatFileMention.completing(file, in: typed, reservedTokens: ["codex"])
+    XCTAssertEqual(kept, "Compare with @example-reviewer ")
+    let mentionDraft = store.aiChatDraftByAddingCorpusFileContext(file, to: kept)
+    XCTAssertEqual(AIChatContextPresentation(mentionDraft).userText, "Compare with @example-reviewer ")
+    let tokens = AIChatFileMention.tokens(inDraft: mentionDraft)
+    XCTAssertEqual(tokens, ["example-reviewer"])
+    XCTAssertEqual(
+      AIChatDestinationRouting.recognizedMentionRanges(in: kept, recognizedTokens: Set(tokens)),
+      [NSRange(location: 13, length: 17)]
+    )
+    // A name that would route to an agent is dropped, as before; one that is
+    // not a single word keeps what was typed.
+    XCTAssertEqual(
+      AIChatFileMention.completing(file, in: typed, reservedTokens: ["example-reviewer"]),
+      "Compare with "
+    )
+    let spaced = CorpusFile(path: "/tmp/Meeting notes.org", relativePath: "Meeting notes.org", modifiedAt: nil, byteCount: nil)
+    XCTAssertEqual(AIChatFileMention.completing(spaced, in: "See @meet", reservedTokens: []), "See @meet ")
   }
 
   @MainActor
