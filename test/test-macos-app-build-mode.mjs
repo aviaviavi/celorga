@@ -28,6 +28,34 @@ const workspaceStoreSource = readFileSync(join(
   repoRoot, "apps", "macos", "Org2Workspace", "Sources", "Org2WorkspaceCore", "WorkspaceStore.swift"
 ), "utf8");
 
+// A stale ORG2_WORKSPACE_CODE_SIGN_IDENTITY must not re-sign the daily app
+// with an identity this Mac no longer treats as valid: that changes the
+// designated requirement and macOS asks for every permission again.
+{
+  const source = macAppBuildSource.match(/function codeSigningIdentity\(\) \{[\s\S]*?\n\}/)?.[0];
+  assert.ok(source);
+  const apple = "Apple Development: Example (ABCDE12345)";
+  const resolve = (requestedSigningIdentity, identities) => {
+    const warnings = [];
+    const identity = runInNewContext(`${source}\ncodeSigningIdentity();`, {
+      requestedSigningIdentity,
+      availableCodeSigningIdentities: () => identities,
+      defaultCodeSigningIdentity: () => identities[0] ?? "-",
+      console: { warn: (message) => warnings.push(message) },
+    });
+    return { identity, warnings };
+  };
+  const stale = resolve("Old Local Signing", [apple]);
+  assert.equal(stale.identity, apple);
+  assert.match(stale.warnings[0], /Old Local Signing/);
+  assert.deepEqual(resolve(apple, [apple]), { identity: apple, warnings: [] });
+  assert.equal(resolve("ABCDE12345", [apple]).identity, "ABCDE12345");
+  assert.equal(resolve("a".repeat(40), [apple]).identity, "a".repeat(40));
+  assert.deepEqual(resolve("Old Local Signing", []), { identity: "Old Local Signing", warnings: [] });
+  assert.equal(resolve("adhoc", [apple]).identity, "-");
+  assert.equal(resolve(undefined, [apple]).identity, apple);
+}
+
 // Exercise the actual bundle writer without building or replacing an app.
 // macOS attributes agent subprocesses' Apple Events to the containing app;
 // without both declarations the computer-control helper cannot ask for consent.
