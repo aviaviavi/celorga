@@ -2646,6 +2646,10 @@ public final class WorkspaceStore {
   public internal(set) var automationSchedulerStatusText = "Automation scheduler is starting"
   @ObservationIgnored var hasSettledAutomationSchedulerStatus = false
   public internal(set) var automationSchedulerErrorText: String?
+  /// The corpus's effective TODO sequences (Settings → TODO States), which
+  /// status menus list. Empty until loaded; menus then fall back to the
+  /// built-in states.
+  public internal(set) var corpusTodoSequences: [Org2TodoSequence] = []
   /// Problems from the deterministic TODO-state detector, such as a write conflict.
   public internal(set) var workflowTodoStateStatusText: String?
   /// GitHub CLI availability or polling problems for pull-request triggers.

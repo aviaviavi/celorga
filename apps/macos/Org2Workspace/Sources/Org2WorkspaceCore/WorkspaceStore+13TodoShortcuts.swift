@@ -294,6 +294,72 @@ extension WorkspaceStore {
     }
   }
 
+  /// Sets a keyword picked from a status menu. Built-in states take the
+  /// shortcut path; corpus keywords such as BLOCKED are written exactly with
+  /// `todo set --keyword`.
+  public func applyTodoKeyword(_ keyword: String, to location: WorkspaceLocation) async {
+    if let status = TodoStatusMenu.builtInStatus(for: keyword) {
+      await applyTodoShortcut(status, to: location)
+      return
+    }
+    guard let target = headlineMutationTarget(for: location) else {
+      statusText = "Select a TODO heading first"
+      return
+    }
+    let context: WorkspaceDocumentCorpusContext
+    do {
+      context = try documentMutationContext(for: target)
+    } catch {
+      errorText = error.localizedDescription
+      statusText = "TODO update failed"
+      return
+    }
+    let state = OrgTodoVisualState.classify(keyword, sequences: corpusTodoSequences) ?? .open
+    emitRenderedEntryEffect(
+      .todo(keyword: keyword, state: state, closedTimestamp: OrgHTMLEntryEffect.closedTimestamp(Date())),
+      file: target.file,
+      line: target.line
+    )
+    do {
+      let cli = self.cli
+      _ = try await performDocumentMutation(context: context, files: [target.file]) { execution in
+        let snapshot = try await execution.readSnapshot(at: URL(fileURLWithPath: target.file))
+        let resolved = try await Self.canonicalTodoMutationTarget(
+          target, text: snapshot.text, cli: cli, requiresTodo: false
+        )
+        let replacement = try await Self.previewCLIDocumentMutation(
+          cli: cli,
+          arguments: [
+            "todo", "set",
+            "--file", snapshot.url.path,
+            "--line", "\(resolved.line)",
+            "--keyword", keyword,
+          ],
+          basedOn: snapshot
+        )
+        try await execution.commit(replacement, over: snapshot) { replacement, url, previous in
+          try Self.commitDocumentText(
+            replacement,
+            url: url,
+            previousText: previous,
+            operation: "TODO status update"
+          )
+        }
+        return resolved
+      }
+      emitRenderedEntryEffect(.settle, file: target.file, line: target.line)
+      guard isCurrentDocumentCorpusContext(context) else { return }
+      statusText = "\(keyword) -> \(target.title)"
+      optimisticallyUpdateAgendaItem(id: target.agendaItemID, todo: keyword)
+      await refreshAfterHeadlineMutation(target)
+    } catch {
+      emitRenderedEntryEffect(.revert, file: target.file, line: target.line)
+      guard isCurrentDocumentCorpusContext(context) else { return }
+      errorText = error.localizedDescription
+      statusText = "TODO update failed"
+    }
+  }
+
   func applyTodoShortcut(_ status: TodoEditStatus?, to items: [AgendaItem]) async {
     guard let originContext = captureDocumentCorpusContext() else {
       statusText = "No corpus selected"

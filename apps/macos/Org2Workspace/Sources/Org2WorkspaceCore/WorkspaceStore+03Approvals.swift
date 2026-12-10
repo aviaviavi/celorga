@@ -2877,6 +2877,9 @@ extension WorkspaceStore {
     case .todo(let status):
       guard let location = renderedHeadingLocation(for: block) else { return }
       Task { await applyTodoShortcut(status, to: location) }
+    case .todoKeyword(let keyword):
+      guard let location = renderedHeadingLocation(for: block) else { return }
+      Task { await applyTodoKeyword(keyword, to: location) }
     case .deadline(let target):
       guard let location = renderedHeadingLocation(for: block) else { return }
       Task { await applyPlanningShortcut(kind: .deadline, target: target, to: location) }
@@ -2907,6 +2910,17 @@ extension WorkspaceStore {
       let entryText = lines.dropFirst(start).prefix(40).joined(separator: "\n")
       togglePinnedEntry(file: source.file, line: block.startLine, title: heading.title, entryText: entryText)
     }
+  }
+
+  /// The rendered entry menu's TODO states: the heading's own sequences
+  /// (a file's `#+TODO:` or the corpus defaults), else the corpus states.
+  func renderedTodoMenuOptions(at line: Int) -> [TodoStatusMenuOption] {
+    if let block = renderedHeadingBlock(at: line),
+       case .heading(let heading) = block.rendered,
+       !heading.todoSequences.isEmpty {
+      return TodoStatusMenu.options(sequences: heading.todoSequences)
+    }
+    return TodoStatusMenu.options(sequences: corpusTodoSequences)
   }
 
   func isRenderedEntryPinned(at line: Int) -> Bool {

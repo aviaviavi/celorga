@@ -932,6 +932,7 @@ private struct OrgRenderedDocumentPreview: View {
             askAIAboutHeading: { store.askAIChatAboutSourceHeading(at: $0) },
             performEntryAction: { store.performRenderedEntryAction($0, at: $1) },
             isEntryPinned: { store.isRenderedEntryPinned(at: $0) },
+            todoMenuOptions: { store.renderedTodoMenuOptions(at: $0) },
             peekEncryptedText: { line in Task { await store.peekOrgCrypt(line: line) } },
             reportStatus: { store.statusText = $0 },
             allowsCheckboxMutations: source.isEditable,

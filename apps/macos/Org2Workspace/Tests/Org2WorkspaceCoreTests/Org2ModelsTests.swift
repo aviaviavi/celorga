@@ -24906,6 +24906,46 @@ final class Org2ModelsTests: XCTestCase {
   }
 
   @MainActor
+  func testRenderedEntryContextMenuOffersCorpusTodoStates() throws {
+    let sequences = [Org2TodoSequence(
+      keywords: ["TODO", "IN_PROGRESS", "BLOCKED", "DONE", "CANCELED", "CANCELLED"],
+      terminal: ["DONE", "CANCELED", "CANCELLED"]
+    )]
+    XCTAssertEqual(TodoStatusMenu.options(sequences: sequences).map(\.title), [
+      "TODO", "In Progress", "BLOCKED", "Done", "Canceled"
+    ])
+    XCTAssertEqual(TodoStatusMenu.options(sequences: []).map(\.keyword), [
+      "TODO", "IN_PROGRESS", "DONE", "CANCELED"
+    ])
+    XCTAssertNil(TodoStatusMenu.builtInStatus(for: "BLOCKED"))
+    XCTAssertEqual(TodoStatusMenu.builtInStatus(for: "DONE"), .done)
+
+    let coordinator = OrgHTMLDocumentView.Coordinator()
+    coordinator.source = EntrySource(
+      file: "/tmp/context-menu.org",
+      startLine: 1,
+      endLineExclusive: 2,
+      text: "* TODO Entry",
+      isSubtree: false
+    )
+    coordinator.entryContextMenuLine = 1
+    coordinator.todoMenuOptions = { _ in TodoStatusMenu.options(sequences: sequences) }
+    var dispatched: String?
+    coordinator.performEntryAction = { action, _ in
+      if case .todoKeyword(let keyword) = action { dispatched = keyword }
+    }
+    let submenu = try XCTUnwrap(
+      coordinator.makeEntryContextMenu().items.first(where: { $0.title == "Todo Status" })?.submenu
+    )
+    XCTAssertEqual(submenu.items.map(\.title), [
+      "TODO", "In Progress", "BLOCKED", "Done", "Canceled", "", "Toggle"
+    ])
+    let blocked = try XCTUnwrap(submenu.items.first(where: { $0.title == "BLOCKED" }))
+    _ = (blocked.target as AnyObject).perform(blocked.action, with: blocked)
+    XCTAssertEqual(dispatched, "BLOCKED")
+  }
+
+  @MainActor
   func testRenderedEntryContextMenuUsesNativeClickLocation() throws {
     let window = NSWindow(
       contentRect: NSRect(x: 0, y: 0, width: 600, height: 400),

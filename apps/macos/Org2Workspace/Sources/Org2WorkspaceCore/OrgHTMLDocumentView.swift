@@ -487,6 +487,8 @@ enum OrgHTMLRenderedEntryAction: Sendable {
   case archive
   case schedule(PlanningDateTarget)
   case todo(TodoEditStatus?)
+  /// Any TODO keyword, including corpus states such as BLOCKED.
+  case todoKeyword(String)
   case deadline(PlanningDateTarget)
   case priority(String?)
   case encrypt
@@ -608,6 +610,8 @@ struct OrgHTMLDocumentView: NSViewRepresentable {
   let askAIAboutHeading: @MainActor (Int) -> Void
   let performEntryAction: @MainActor (OrgHTMLRenderedEntryAction, Int) -> Void
   var isEntryPinned: @MainActor (Int) -> Bool = { _ in false }
+  /// The TODO states the entry menu offers for the heading at a line.
+  var todoMenuOptions: @MainActor (Int) -> [TodoStatusMenuOption] = { _ in TodoStatusMenu.builtInOptions }
   var peekEncryptedText: (@MainActor (Int) -> Void)? = nil
   var allowsEntryContextMenu = true
   let reportStatus: @MainActor (String) -> Void
@@ -730,6 +734,7 @@ struct OrgHTMLDocumentView: NSViewRepresentable {
     coordinator.markDoneEnabled = allowsMarkDone
     coordinator.performEntryAction = performEntryAction
     coordinator.isEntryPinned = isEntryPinned
+    coordinator.todoMenuOptions = todoMenuOptions
     coordinator.peekEncryptedText = peekEncryptedText
     coordinator.allowsEntryContextMenu = allowsEntryContextMenu
     coordinator.reportStatus = reportStatus
@@ -931,7 +936,9 @@ struct OrgHTMLDocumentView: NSViewRepresentable {
     var startWorkEnabled = false
     var markDoneEnabled = false
     var performEntryAction: @MainActor (OrgHTMLRenderedEntryAction, Int) -> Void = { _, _ in }
-    var isEntryPinned: @MainActor (Int) -> Bool = { _ in false }
+      var isEntryPinned: @MainActor (Int) -> Bool = { _ in false }
+    /// The TODO states the entry menu offers for the heading at a line.
+    var todoMenuOptions: @MainActor (Int) -> [TodoStatusMenuOption] = { _ in TodoStatusMenu.builtInOptions }
     var peekEncryptedText: (@MainActor (Int) -> Void)?
     var allowsEntryContextMenu = true
     var entryContextMenuLine: Int?
@@ -1508,14 +1515,11 @@ struct OrgHTMLDocumentView: NSViewRepresentable {
           contextMenuItem("Next Month", tag: .scheduleNextMonth),
         ]
       ))
+      let todoOptions = entryContextMenuLine.map(todoMenuOptions) ?? TodoStatusMenu.builtInOptions
       menu.addItem(submenuItem(
         "Todo Status",
         symbol: "checkmark.circle",
-        items: [
-          contextMenuItem("TODO", tag: .todo),
-          contextMenuItem("In Progress", tag: .todoInProgress),
-          contextMenuItem("Done", tag: .todoDone),
-          contextMenuItem("Canceled", tag: .todoCanceled),
+        items: todoOptions.map(todoKeywordMenuItem) + [
           .separator(),
           contextMenuItem("Toggle", tag: .todoToggle),
         ]
@@ -1596,6 +1600,23 @@ struct OrgHTMLDocumentView: NSViewRepresentable {
         item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)
       }
       return item
+    }
+
+    private func todoKeywordMenuItem(_ option: TodoStatusMenuOption) -> NSMenuItem {
+      let item = NSMenuItem(
+        title: option.title,
+        action: #selector(performTodoKeywordMenuAction(_:)),
+        keyEquivalent: ""
+      )
+      item.target = self
+      item.representedObject = option.keyword
+      item.isEnabled = source?.isEditable == true
+      return item
+    }
+
+    @objc private func performTodoKeywordMenuAction(_ sender: NSMenuItem) {
+      guard let line = entryContextMenuLine, let keyword = sender.representedObject as? String else { return }
+      performEntryAction(.todoKeyword(keyword), line)
     }
 
     @objc private func performEntryContextMenuAction(_ sender: NSMenuItem) {

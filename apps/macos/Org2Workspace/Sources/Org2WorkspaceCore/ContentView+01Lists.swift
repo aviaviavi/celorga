@@ -1081,10 +1081,12 @@ private struct HeadingActionsContextMenu: View {
     Divider()
 
     Menu {
-      todoButton("TODO", status: .todo)
-      todoButton("In Progress", status: .inProgress)
-      todoButton("Done", status: .done)
-      todoButton("Canceled", status: .canceled)
+      ForEach(TodoStatusMenu.options(sequences: store.corpusTodoSequences)) { option in
+        Button(option.title) {
+          select()
+          Task { await store.applyTodoKeyword(option.keyword, to: location) }
+        }
+      }
       Divider()
       Button {
         select()
@@ -1145,13 +1147,6 @@ private struct HeadingActionsContextMenu: View {
       store.promptAndApplyRejectApprovalShortcut(to: location)
     } label: {
       Label("Reject", systemImage: "xmark.octagon")
-    }
-  }
-
-  private func todoButton(_ title: String, status: TodoEditStatus) -> some View {
-    Button(title) {
-      select()
-      Task { await store.applyTodoShortcut(status, to: location) }
     }
   }
 

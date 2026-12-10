@@ -30,11 +30,14 @@ public struct CorpusTodoSettingsSection: View {
 
   public var body: some View {
     Section {
-      ForEach($rows) { $row in
+      // Bind by row ID, not `ForEach($rows)`: removing rows (Use Built-in
+      // States, or the minus button) while a field holds an element binding
+      // crashed with an out-of-range index.
+      ForEach(rows) { row in
         VStack(alignment: .leading, spacing: 8) {
-          TextField("Active states", text: $row.active)
+          TextField("Active states", text: binding(for: row.id, \.active))
           HStack {
-            TextField("Terminal states", text: $row.terminal)
+            TextField("Terminal states", text: binding(for: row.id, \.terminal))
             Button {
               rows.removeAll { $0.id == row.id }
               saved = false
@@ -74,6 +77,16 @@ public struct CorpusTodoSettingsSection: View {
     .disabled(isBusy)
     .task(id: store.corpusRoot?.path) { await load() }
     .onChange(of: rows.map(\.definition)) { saved = false }
+  }
+
+  private func binding(for id: UUID, _ field: WritableKeyPath<WorkflowRow, String>) -> Binding<String> {
+    Binding(
+      get: { rows.first(where: { $0.id == id })?[keyPath: field] ?? "" },
+      set: { value in
+        guard let index = rows.firstIndex(where: { $0.id == id }) else { return }
+        rows[index][keyPath: field] = value
+      }
+    )
   }
 
   @MainActor private func load() async {

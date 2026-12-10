@@ -1283,10 +1283,24 @@ extension WorkspaceStore {
   }
 
   public func reloadCorpusTodoConfiguration() async {
+    await refreshCorpusTodoSequences()
     for file in Array(canonicalDocumentCache.keys) { invalidateCanonicalDocumentCache(for: file) }
     await refreshAgenda(preserveSelection: true, updatesStatus: false)
     if isEditingEntry { scheduleSourceEditorPreview(immediate: true) }
     else { await reloadSelectedEntrySource() }
+  }
+
+  func refreshCorpusTodoSequences() async {
+    guard let corpusRoot else {
+      corpusTodoSequences = []
+      return
+    }
+    let sessionGeneration = corpusSessionGeneration
+    let config: CorpusTodoConfiguration? = try? await cli.runJSON([
+      "todo-config", "show", "--dir", corpusRoot.path
+    ])
+    guard !Task.isCancelled, isCurrentCorpusSession(root: corpusRoot, generation: sessionGeneration) else { return }
+    corpusTodoSequences = config?.effectiveSequences ?? []
   }
 
   public func refreshActiveCorpusIdentity() async {
@@ -1654,7 +1668,9 @@ extension WorkspaceStore {
     switch stage {
     case .audio: await refreshAudioSettingsStatusAsync(preserveStatusText: true)
     case .document: await refreshSelectedDetailFromDisk()
-    case .identity: await refreshActiveCorpusIdentity()
+    case .identity:
+      await refreshActiveCorpusIdentity()
+      await refreshCorpusTodoSequences()
     case .agenda: await refreshAgenda(clearsError: false)
     case .meetings: await refreshMeetings()
     case .sources: await refreshSourceConnections()
