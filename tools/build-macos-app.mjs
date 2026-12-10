@@ -356,6 +356,22 @@ function codeSigningIdentity() {
   if (requestedSigningIdentity === "adhoc" || requestedSigningIdentity === "ad-hoc") {
     return "-";
   }
+  // A long-lived shell keeps the identity it exported at startup, and the app
+  // relaunched from it hands that value to every agent build it starts. When
+  // that identity is no longer a valid one here but an Apple-issued one is,
+  // signing with the old one would change the app's designated requirement,
+  // and macOS would ask for every permission and Keychain item again.
+  const identities = availableCodeSigningIdentities();
+  const appleIssued = identities.find((identity) => identity.startsWith("Apple Development:"))
+    ?? identities.find((identity) => identity.startsWith("Developer ID Application:"));
+  const requestedIsValid = /^[A-Fa-f0-9]{40}$/.test(requestedSigningIdentity)
+    || identities.some((identity) => identity.includes(requestedSigningIdentity));
+  if (appleIssued && !requestedIsValid) {
+    console.warn(
+      `Warning: ORG2_WORKSPACE_CODE_SIGN_IDENTITY names "${requestedSigningIdentity}", which is not a valid signing identity on this Mac. Signing with "${appleIssued}" so permissions and Keychain access carry over. Open a new shell to pick up the current setting.`
+    );
+    return appleIssued;
+  }
   return requestedSigningIdentity;
 }
 
