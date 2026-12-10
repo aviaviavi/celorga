@@ -191,6 +191,7 @@ struct AIChatTranscriptDocument: View {
       case .message(let message): return [MessageSlot(message: message, isRoomResponse: false)]
       case .round(let round):
         return [MessageSlot(message: round.trigger, isRoomResponse: false)]
+          + round.steers.map { MessageSlot(message: $0, isRoomResponse: false) }
           + round.expectedDestinationIDs.compactMap { destination in
             round.response(forDestinationID: destination).map {
               MessageSlot(message: $0, isRoomResponse: true)

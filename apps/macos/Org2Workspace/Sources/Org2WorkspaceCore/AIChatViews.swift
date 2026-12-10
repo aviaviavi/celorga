@@ -2164,6 +2164,9 @@ struct AIChatRoomRound: Identifiable, Equatable, Sendable {
   let expectedDestinationIDs: [String]
   let dispatchesByDestinationID: [String: AIChatMessage]
   let responsesByDestinationID: [String: AIChatMessage]
+  /// Guidance sent to steer this round while it ran. It belongs between the
+  /// trigger and the replies, which answer it too.
+  var steers: [AIChatMessage] = []
 
   var expectedRuntimes: [AIChatRuntime] {
     expectedDestinationIDs.compactMap { dispatchesByDestinationID[$0]?.targetRuntime }
@@ -2218,7 +2221,7 @@ enum AIChatRoomTranscriptItem: Identifiable, Equatable, Sendable {
     case .message(let message):
       return [message]
     case .round(let round):
-      return [round.trigger] + round.expectedDestinationIDs
+      return [round.trigger] + round.steers + round.expectedDestinationIDs
         .prefix(AIChatRoomRoundView.maximumVisibleDestinationCount)
         .compactMap {
         round.response(forDestinationID: $0)
@@ -2294,6 +2297,17 @@ enum AIChatRoomTranscriptPresentation {
         }
       }
       consumed.formUnion(groupedMessages.map(\.id))
+      // A steer carries no round ID, so on its own it would follow this whole
+      // round and the reply it shaped would read as coming before it.
+      var steers: [AIChatMessage] = []
+      if message.roomRoundID != nil {
+        for later in messages[messages.index(after: index)...] {
+          guard !consumed.contains(later.id), !later.isRoomDispatchCopy, later.role == .user else { continue }
+          guard later.deliveryKind == .steer, later.roomRoundID == nil else { break }
+          steers.append(later)
+        }
+        consumed.formUnion(steers.map(\.id))
+      }
 
       let dispatches = groupedMessages.filter { $0.role == .user }
       let responses = groupedMessages.filter { $0.role != .user }
@@ -2327,7 +2341,8 @@ enum AIChatRoomTranscriptPresentation {
         trigger: message,
         expectedDestinationIDs: expectedDestinationIDs,
         dispatchesByDestinationID: dispatchesByDestinationID,
-        responsesByDestinationID: responsesByDestinationID
+        responsesByDestinationID: responsesByDestinationID,
+        steers: steers
       )))
     }
     return items
@@ -2421,7 +2436,7 @@ enum AIChatThreadSearch {
       case .message(let message):
         return [candidate(for: message, scrollTargetID: message.id, rawMessageIndex: index)]
       case .round(let round):
-        let visibleMessages = [round.trigger] + round.expectedDestinationIDs.compactMap {
+        let visibleMessages = [round.trigger] + round.steers + round.expectedDestinationIDs.compactMap {
           round.response(forDestinationID: $0)
         }
         return visibleMessages.map { message in

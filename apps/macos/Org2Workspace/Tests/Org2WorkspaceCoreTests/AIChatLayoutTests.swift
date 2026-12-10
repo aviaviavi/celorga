@@ -1335,6 +1335,39 @@ final class AIChatLayoutTests: XCTestCase {
     XCTAssertTrue(AIChatThreadSearch.matches(query: "   ", in: items).isEmpty)
   }
 
+  func testSharedRoomSteerShowsBeforeTheReplyItShaped() {
+    let roundID = UUID()
+    let trigger = AIChatMessage(
+      role: .user,
+      content: "@claude draft the forecast",
+      audienceDestinationIDs: ["claude"],
+      roomRoundID: roundID
+    )
+    let steer = AIChatMessage(
+      role: .user,
+      content: "keep in mind openclaw has the financials",
+      deliveryStatus: .sent,
+      deliveryKind: .steer,
+      audienceDestinationIDs: ["claude"]
+    )
+    let reply = AIChatMessage(
+      role: .assistant,
+      content: "I built the forecast.",
+      authorDestinationID: "claude",
+      roomRoundID: roundID
+    )
+    let next = AIChatMessage(role: .user, content: "Thanks", audienceDestinationIDs: ["claude"])
+
+    let items = AIChatRoomTranscriptPresentation.items(
+      messages: [trigger, steer, reply, next],
+      isSharedRoom: true
+    )
+
+    XCTAssertEqual(items.count, 2)
+    XCTAssertEqual(items.first?.visibleChatBubbleMessages.map(\.id), [trigger.id, steer.id, reply.id])
+    XCTAssertEqual(items.last?.visibleChatBubbleMessages.first?.id, next.id)
+  }
+
   func testThreadFindTargetsTheContainingSharedRoomRound() {
     let roundID = UUID()
     let trigger = AIChatMessage(
