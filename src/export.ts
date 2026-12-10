@@ -561,31 +561,60 @@ li > .org2-image-figure { margin-top: 0.65rem; }
 .org2-planning-kind { color: var(--org2-warning); font-size: 0.78em; font-weight: 700; }
 .org2-timestamp, .org2-timestamp-range { font-variant-numeric: tabular-nums; }
 .org2-properties-drawer {
-  margin: 0.75rem 0 1rem;
-  padding: 0.58rem 0.72rem;
-  border: 1px solid var(--org2-rule);
-  border-radius: 10px;
-  background: var(--org2-elevated-surface);
-  box-shadow: 0 1px 2px var(--org2-shadow);
-  font-size: 0.82rem;
+  width: fit-content;
+  max-width: 100%;
+  box-sizing: border-box;
+  margin: 0.35rem 0 0.75rem;
+  padding: 0.3rem 0.6rem;
+  border-radius: 7px;
+  background: var(--org2-faint);
+  font-size: 0.76rem;
 }
 .org2-properties-drawer > summary {
   position: relative;
-  padding-left: 1.15rem;
+  padding-left: 1rem;
   color: var(--org2-muted);
   cursor: pointer;
-  font-weight: 650;
+  font-weight: 600;
   list-style: none;
   user-select: none;
 }
-.org2-properties-drawer[open] > summary { margin-bottom: 0.52rem; }
+.org2-properties-drawer > summary::before { font-size: 0.7rem; top: 0.18em; }
+.org2-properties-drawer[open] > summary { margin-bottom: 0.25rem; }
 .org2-properties {
   display: grid;
-  grid-template-columns: minmax(6rem, max-content) 1fr;
-  gap: 0.3rem 0.9rem;
+  grid-template-columns: minmax(4.5rem, max-content) 1fr;
+  gap: 0.12rem 0.8rem;
   margin: 0;
-  padding: 0.5rem 0 0;
+  padding: 0.25rem 0 0.1rem;
   border-top: 1px solid var(--org2-rule);
+}
+/* A heading's SCHEDULED, DEADLINE, and CLOSED lines are metadata like its
+   properties, so planning lines followed by the drawer read as one compact
+   card of one width. Only the drawer collapses; planning stays visible. */
+.org2-headline-body > .org2-planning:has(+ .org2-properties-drawer),
+.org2-headline-body > .org2-planning:has(+ .org2-planning + .org2-properties-drawer),
+.org2-headline-body > .org2-planning:has(+ .org2-planning + .org2-planning + .org2-properties-drawer),
+.org2-headline-body > .org2-planning + .org2-properties-drawer {
+  width: auto;
+  max-width: 34rem;
+  margin: 0;
+  padding: 0.12rem 0.6rem;
+  border-radius: 0;
+  background: var(--org2-faint);
+  font-size: 0.76rem;
+}
+.org2-headline-body > .org2-planning:first-child:has(+ .org2-properties-drawer),
+.org2-headline-body > .org2-planning:first-child:has(+ .org2-planning + .org2-properties-drawer),
+.org2-headline-body > .org2-planning:first-child:has(+ .org2-planning + .org2-planning + .org2-properties-drawer) {
+  margin-top: 0.35rem;
+  padding-top: 0.3rem;
+  border-radius: 7px 7px 0 0;
+}
+.org2-headline-body > .org2-planning + .org2-properties-drawer {
+  margin-bottom: 0.75rem;
+  padding-bottom: 0.3rem;
+  border-radius: 0 0 7px 7px;
 }
 .org2-properties dt { color: var(--org2-muted); font-family: var(--org2-font-mono); font-weight: 650; }
 .org2-properties dd { margin: 0; min-width: 0; overflow-wrap: anywhere; font-family: var(--org2-font-mono); }

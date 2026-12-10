@@ -127,6 +127,10 @@ assert.match(rendered.html, /<summary class="org2-headline-summary"><h1/);
 assert.match(rendered.html, /<details class="org2-headline level-2" open/);
 assert.match(rendered.html, /<details class="org2-properties-drawer" open/);
 assert.match(rendered.html, /<summary>Properties<\/summary>/);
+// Planning lines and the property drawer after them read as one compact card.
+assert.match(rendered.html, /\.org2-headline-body > \.org2-planning:has\(\+ \.org2-properties-drawer\),/);
+assert.match(rendered.html, /\.org2-headline-body > \.org2-planning \+ \.org2-properties-drawer \{[^}]*border-radius: 0 0 7px 7px;/);
+assert.doesNotMatch(rendered.html, /\.org2-properties-drawer \{[^}]*box-shadow/);
 assert.match(rendered.html, /<blockquote class="org2-quote"[^>]*>First line\nSecond line<\/blockquote>/);
 assert.match(rendered.html, /\.org2-quote \{ white-space: pre-wrap;/);
 assert.match(rendered.html, /<div class="org2-table-scroll">\s*<table/);
