@@ -1547,7 +1547,7 @@ Secrets are always encrypted to public keys, never with a symmetric passphrase. 
 }
 #+end_src
 
-=status= reports =pending=, =fulfilled=, or =declined=. =request --wait SECONDS= exits 0 when fulfilled, 2 when declined, and 124 on timeout. =exec= decrypts with gpg (gpg-agent may prompt) and passes the value only in the child's environment, by default as =NAME=. =list= reports names, IDs, lines, and whether each entry is encrypted. No =secret= command prints a value. MCP exposes =celorga_secret_request= and =celorga_secret_status= on the trusted stdio server only, not on the read-only endpoint.
+=status= reports =pending=, =fulfilled=, or =declined=. =request --wait SECONDS= exits 0 when fulfilled, 2 when declined, and 124 on timeout. =exec= decrypts with gpg, trying first without a passphrase prompt so a recipient key that needs none (such as an agent key) is used even when another recipient's key would prompt; only then may gpg-agent prompt. It passes the value only in the child's environment, by default as =NAME=. =list= reports names, IDs, lines, and whether each entry is encrypted. No =secret= command prints a value. MCP exposes =celorga_secret_request= and =celorga_secret_status= on the trusted stdio server only, not on the read-only endpoint.
 
 * Export + publish
 

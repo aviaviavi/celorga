@@ -1349,7 +1349,7 @@ celorga secret exec EXAMPLE_API_TOKEN --env EXAMPLE_TOKEN -- ./scripts/report.sh
     &quot;agents&quot;: { &quot;agent-profile-example-builder&quot;: { &quot;recipientFiles&quot;: [&quot;public-keys/example-builder.asc&quot;] } }
   }
 }</code></pre>
-<p><code>status</code> reports <code>pending</code>, <code>fulfilled</code>, or <code>declined</code>. <code>request --wait SECONDS</code> exits 0 when fulfilled, 2 when declined, and 124 on timeout. <code>exec</code> decrypts with gpg (gpg-agent may prompt) and passes the value only in the child's environment, by default as <code>NAME</code>. <code>list</code> reports names, IDs, lines, and whether each entry is encrypted. No <code>secret</code> command prints a value. MCP exposes <code>celorga_secret_request</code> and <code>celorga_secret_status</code> on the trusted stdio server only, not on the read-only endpoint.</p>
+<p><code>status</code> reports <code>pending</code>, <code>fulfilled</code>, or <code>declined</code>. <code>request --wait SECONDS</code> exits 0 when fulfilled, 2 when declined, and 124 on timeout. <code>exec</code> decrypts with gpg, trying first without a passphrase prompt so a recipient key that needs none (such as an agent key) is used even when another recipient's key would prompt; only then may gpg-agent prompt. It passes the value only in the child's environment, by default as <code>NAME</code>. <code>list</code> reports names, IDs, lines, and whether each entry is encrypted. No <code>secret</code> command prints a value. MCP exposes <code>celorga_secret_request</code> and <code>celorga_secret_status</code> on the trusted stdio server only, not on the read-only endpoint.</p>
 </section>
 </section>
 <section class="org2-headline level-1">

@@ -32,8 +32,8 @@ request    Preview, or with --apply queue, a request for the Celorga app to ask 
            --wait polls until the request is decided: exit 0 fulfilled, 2 declined, 124 timed out.
 status     Report pending, fulfilled, or declined. Never reports the value.
 list       Show secret names and metadata from the secrets file, plus pending requests. Never values.
-exec       Decrypt NAME (gpg-agent may prompt) and run COMMAND with it in environment variable VAR
-           (default NAME). The value is never printed.
+exec       Decrypt NAME and run COMMAND with it in environment variable VAR (default NAME). A recipient
+           key that needs no passphrase is used first; otherwise gpg-agent may prompt. The value is never printed.
 fulfill    Store a value read from stdin for a pending request (used by the Celorga app).
            The value reaches gpg only through a pipe; only ciphertext is written.
 decline    Record that the person declined a pending request.

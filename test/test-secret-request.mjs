@@ -152,6 +152,24 @@ try {
     process.execPath, "-e", `require("fs").writeFileSync(${JSON.stringify(hashFile)}, require("crypto").createHash("sha256").update(process.env.EXAMPLE_TOKEN || "").digest("hex")); process.exit(7)`]);
   assert.equal(child.status, 7, child.stderr);
   assert.equal(fs.readFileSync(hashFile, "utf8"), crypto.createHash("sha256").update(firstValue).digest("hex"));
+  // A recipient key that needs a passphrase must not block one that does not:
+  // exec decrypts without prompting first, and prompts only as a fallback.
+  const variantGpg = (name, body) => {
+    const file = path.join(tools, name);
+    fs.writeFileSync(file, `#!/bin/sh\nfor arg in "$@"; do [ "$arg" = "--pinentry-mode" ] && unattended=1; done\n${body}\n`);
+    fs.chmodSync(file, 0o755);
+    return file;
+  };
+  const promptsFirst = variantGpg("gpg-prompts-first", `[ -n "$unattended" ] || { sleep 30; exit 2; }\nexec ${JSON.stringify(fakeGpg)} "$@"`);
+  const interactiveOnly = variantGpg("gpg-interactive-only", `[ -n "$unattended" ] && { cat >/dev/null; echo "No pinentry" >&2; exit 2; }\nexec ${JSON.stringify(fakeGpg)} "$@"`);
+  for (const program of [promptsFirst, interactiveOnly]) {
+    const started = Date.now();
+    const viaVariant = run(["secret", "exec", "EXAMPLE_API_TOKEN", "--env", "EXAMPLE_TOKEN", "--gpg-program", program, "--gpg-timeout", "10", "--dir", corpus, "--",
+      process.execPath, "-e", `process.exit(process.env.EXAMPLE_TOKEN === ${JSON.stringify(firstValue)} ? 0 : 3)`]);
+    assert.equal(viaVariant.status, 0, `${path.basename(program)}: ${viaVariant.stderr}`);
+    assert.ok(Date.now() - started < 10_000, `${path.basename(program)} waited for a passphrase prompt`);
+  }
+
   const missing = run(["secret", "exec", "UNKNOWN_TOKEN", "--gpg-program", fakeGpg, "--dir", corpus, "--", "true"]);
   assert.match(missing.stderr, /no secret named UNKNOWN_TOKEN/);
 

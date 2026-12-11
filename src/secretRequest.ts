@@ -512,13 +512,20 @@ export function decryptSecretValue(corpusRoot: string, rawName: string, options:
   const entry = locateSecrets(text.split("\n")).find((candidate) => candidate.name === name);
   if (!entry) throw new Error(`no secret named ${name} in ${relative}; request it with celorga secret request ${name} --reason TEXT --apply`);
   if (!entry.armor) throw new Error(`secret ${name} in ${relative} is not encrypted; seal it with celorga crypt encrypt before use`);
-  // gpg may need gpg-agent/pinentry for the private key, so this is not --batch.
-  const res = spawnSync(options.gpgProgram || "gpg", ["--yes", "--trust-model", "always", "--decrypt"], {
-    input: normalizePgpArmorForDecrypt(entry.armor),
+  const decrypt = (extraArgs: string[]) => spawnSync(options.gpgProgram || "gpg", [...extraArgs, "--yes", "--trust-model", "always", "--decrypt"], {
+    input: normalizePgpArmorForDecrypt(entry.armor!),
     encoding: "utf8",
     timeout: options.timeoutMs ?? 120_000,
     maxBuffer: 4 * 1024 * 1024,
   });
+  // A secret is usually sealed to several keys. gpg tries them in packet
+  // order and stops at the first one whose passphrase it must ask for, even
+  // when a later recipient (such as an agent key) needs no passphrase. Try
+  // without any prompt first so such a key wins, then fall back to letting
+  // gpg-agent/pinentry ask for a passphrase.
+  const unattended = decrypt(["--batch", "--pinentry-mode", "error"]);
+  if (!unattended.error && unattended.status === 0) return String(unattended.stdout || "").replace(/\r?\n$/u, "");
+  const res = decrypt([]);
   if (res.error || res.status !== 0) throw gpgFailure("decrypt", res);
   return String(res.stdout || "").replace(/\r?\n$/u, "");
 }
