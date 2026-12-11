@@ -75,6 +75,18 @@ public enum WorkspaceSourceSignIn: Equatable, Sendable {
   case google(scope: String)
 }
 
+/// A kind of secret recognized by its prefix that the sync process reads
+/// from a different environment variable, such as a Slack user token.
+public struct WorkspaceSourceSecretVariant: Equatable, Sendable {
+  public var prefixes: [String]
+  public var environmentVariable: String
+
+  public init(prefixes: [String], environmentVariable: String) {
+    self.prefixes = prefixes
+    self.environmentVariable = environmentVariable
+  }
+}
+
 /// The secret a source type authenticates with. It is stored in macOS
 /// Keychain (and, when a server is paired, that server's private credential
 /// store) and passed to the sync process as an environment variable only.
@@ -86,19 +98,35 @@ public struct WorkspaceSourceSecret: Equatable, Sendable {
   public var requiredForSyncSources: Set<String>?
   /// Set when the secret comes from a browser sign-in instead of being pasted.
   public var signIn: WorkspaceSourceSignIn?
+  /// Prefixed secrets passed through another variable instead of `environmentVariable`.
+  public var variants: [WorkspaceSourceSecretVariant]
 
   public init(
     label: String,
     environmentVariable: String,
     help: String,
     requiredForSyncSources: Set<String>? = nil,
-    signIn: WorkspaceSourceSignIn? = nil
+    signIn: WorkspaceSourceSignIn? = nil,
+    variants: [WorkspaceSourceSecretVariant] = []
   ) {
     self.label = label
     self.environmentVariable = environmentVariable
     self.help = help
     self.requiredForSyncSources = requiredForSyncSources
     self.signIn = signIn
+    self.variants = variants
+  }
+
+  /// The sync process environment for a stored secret. A variant secret
+  /// also blanks the default variable so a value inherited from the parent
+  /// process (such as a bot token, which the crawler would prefer) cannot
+  /// override the secret the user saved.
+  public func environment(for credential: String) -> [String: String] {
+    let token = credential.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard let variant = variants.first(where: { $0.prefixes.contains(where: token.hasPrefix) }),
+          variant.environmentVariable != environmentVariable
+    else { return [environmentVariable: credential] }
+    return [environmentVariable: "", variant.environmentVariable: credential]
   }
 }
 
@@ -186,8 +214,8 @@ public enum WorkspaceSourceCatalog {
         label: "Read from",
         help: "Where slacrawl reads messages.",
         kind: .choice([
-          WorkspaceSourceChoice("bot", "Bot token"),
-          WorkspaceSourceChoice("api", "User token (API)"),
+          WorkspaceSourceChoice("bot", "Slack API (saved token)"),
+          WorkspaceSourceChoice("api", "Slack API (api alias)"),
           WorkspaceSourceChoice("desktop", "Slack desktop app"),
           WorkspaceSourceChoice("all", "All available"),
         ]),
@@ -205,10 +233,11 @@ public enum WorkspaceSourceCatalog {
       since,
     ],
     secret: WorkspaceSourceSecret(
-      label: "Bot Token",
+      label: "Slack Token",
       environmentVariable: "SLACK_BOT_TOKEN",
-      help: "Paste a Slack bot token (xoxb-…). Celorga stores it in macOS Keychain and passes it only to slacrawl; it is never written to the corpus.",
-      requiredForSyncSources: []
+      help: "Paste a Slack user token (xoxp-…) to sync every conversation you can see, including private channels and DMs, or a bot token (xoxb-…) to sync only channels the bot can read. Celorga stores it in macOS Keychain and passes it only to slacrawl; it is never written to the corpus.",
+      requiredForSyncSources: [],
+      variants: [WorkspaceSourceSecretVariant(prefixes: ["xoxp-", "xoxe.xoxp-"], environmentVariable: "SLACK_USER_TOKEN")]
     ),
     defaultSyncArgs: ["--source", "bot", "--latest-only"]
   )

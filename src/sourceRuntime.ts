@@ -1016,7 +1016,7 @@ export async function runSourceCommand(args: string[]): Promise<boolean> {
       ? `Sign in with Google from the Celorga app's Sources view (it sends the credential to the connected server), or set ${GOOGLE_CALENDAR_CREDENTIAL_ENV}`
       : profile.type === "email"
       ? `Provide the password with ${DEFAULT_EMAIL_PASSWORD_ENV}, celorga source bind ${id} --password-command CMD --apply, or the Celorga app's Sources view`
-      : `Provide the crawler token through its environment (${profile.type === "slack" ? "SLACK_BOT_TOKEN" : "NOTION_TOKEN"}) or the Celorga app's Sources view, and bind a non-default crawler with celorga source bind ${id} --binary PATH --config PATH --apply`;
+      : `Provide the crawler token through its environment (${profile.type === "slack" ? "SLACK_USER_TOKEN for everything you can see, including DMs and private channels, or SLACK_BOT_TOKEN" : "NOTION_TOKEN"}) or the Celorga app's Sources view, and bind a non-default crawler with celorga source bind ${id} --binary PATH --config PATH --apply`;
     emit({
       schema: "org2:source-add:v1",
       root,

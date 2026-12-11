@@ -47,6 +47,16 @@ final class SourceCatalogTests: XCTestCase {
     XCTAssertFalse(WorkspaceSourceCatalog.slack.requiresSecret(syncArgs: ["--source", "bot"]))
   }
 
+  func testSlackTokenPrefixSelectsTheCrawlerVariable() throws {
+    let secret = try XCTUnwrap(WorkspaceSourceCatalog.slack.secret)
+    XCTAssertEqual(secret.environment(for: "xoxb-1"), ["SLACK_BOT_TOKEN": "xoxb-1"])
+    // A user token blanks any inherited bot token, which slacrawl would prefer.
+    XCTAssertEqual(secret.environment(for: "xoxp-1"), ["SLACK_BOT_TOKEN": "", "SLACK_USER_TOKEN": "xoxp-1"])
+    XCTAssertEqual(secret.environment(for: "xoxe.xoxp-1"), ["SLACK_BOT_TOKEN": "", "SLACK_USER_TOKEN": "xoxe.xoxp-1"])
+    let notion = try XCTUnwrap(WorkspaceSourceCatalog.notion.secret)
+    XCTAssertEqual(notion.environment(for: "xoxp-1"), ["NOTION_TOKEN": "xoxp-1"])
+  }
+
   func testSlackDraftBuildsSourceEntryWithoutTheToken() throws {
     var draft = WorkspaceSourceDraft(type: WorkspaceSourceCatalog.slack)
     draft.values["workspaceId"] = " T01 "

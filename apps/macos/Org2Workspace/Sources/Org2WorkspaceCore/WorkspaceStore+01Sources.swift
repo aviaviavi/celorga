@@ -2224,7 +2224,7 @@ extension WorkspaceStore {
     guard let secret = profile.sourceType?.secret,
           let token = sourceCredentialStore.credential(profileID: profile.id)
     else { return [:] }
-    return [secret.environmentVariable: token]
+    return secret.environment(for: token)
   }
 
   // MARK: Source credentials on the connected server
