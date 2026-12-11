@@ -14513,6 +14513,92 @@ final class Org2ModelsTests: XCTestCase {
   }
 
   @MainActor
+  func testAgendaDoneKeyAnimatesTheAgendaRowInPlace() async throws {
+    let root = FileManager.default.temporaryDirectory
+      .appendingPathComponent("org2-workspace-agenda-row-animation-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let note = root.appendingPathComponent("agenda-row-animation.org")
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.dateFormat = "yyyy-MM-dd EEE"
+    let today = formatter.string(from: Date())
+    try """
+    * TODO First task
+    SCHEDULED: <\(today)>
+
+    * TODO Second task
+    SCHEDULED: <\(today)>
+    """.write(to: note, atomically: true, encoding: .utf8)
+
+    let store = try WorkspaceStore(cli: Org2CLI(repoRoot: Org2CLI.defaultRepoRoot()))
+    store.setCorpusRoot(root)
+    await store.refreshAgenda()
+    let first = try XCTUnwrap(store.visibleAgendaItems.first { $0.headline == "First task" })
+    let second = try XCTUnwrap(store.visibleAgendaItems.first { $0.headline == "Second task" })
+    store.selectAgendaItem(first)
+
+    // The finished row leaves the agenda's items at once but stays drawn,
+    // as DONE, at its old position while the animation plays.
+    XCTAssertTrue(store.handleWorkspaceKeyDown(keyDown(characters: "d", keyCode: 2)))
+    XCTAssertFalse(store.visibleAgendaItems.contains { $0.id == first.id })
+    let departing = try XCTUnwrap(store.agendaTodoAnimations.last { $0.item.id == first.id })
+    XCTAssertTrue(departing.isDeparting)
+    XCTAssertEqual(departing.state, .done)
+    XCTAssertEqual(departing.item.todo, "DONE")
+    let today1 = try XCTUnwrap(AgendaDisplayRows.sections(
+      store.agendaDisplaySections,
+      animations: store.agendaTodoAnimations
+    ).first { $0.label == "Today" })
+    XCTAssertEqual(today1.rows, [.departing(departing), .item(second)])
+
+    // Finishing the last row keeps both departing rows in a Today section.
+    XCTAssertTrue(store.handleWorkspaceKeyDown(keyDown(characters: "d", keyCode: 2)))
+    let today2 = try XCTUnwrap(AgendaDisplayRows.sections(
+      store.agendaDisplaySections,
+      animations: store.agendaTodoAnimations
+    ).first { $0.label == "Today" })
+    XCTAssertEqual(today2.rows.map(\.id).count, 2)
+    XCTAssertTrue(today2.rows.allSatisfy { if case .departing = $0 { true } else { false } })
+
+    try await waitForCondition(timeout: 10) { store.agendaTodoAnimations.isEmpty }
+    XCTAssertTrue(AgendaDisplayRows.sections(store.agendaDisplaySections, animations: []).allSatisfy { section in
+      section.rows.allSatisfy { if case .item = $0 { true } else { false } }
+    })
+  }
+
+  @MainActor
+  func testAgendaInProgressKeyAnimatesTheLiveRow() async throws {
+    let root = FileManager.default.temporaryDirectory
+      .appendingPathComponent("org2-workspace-agenda-live-row-animation-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let note = root.appendingPathComponent("agenda-live-row-animation.org")
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.dateFormat = "yyyy-MM-dd EEE"
+    let today = formatter.string(from: Date())
+    try """
+    * TODO Only task
+    SCHEDULED: <\(today)>
+    """.write(to: note, atomically: true, encoding: .utf8)
+
+    let store = try WorkspaceStore(cli: Org2CLI(repoRoot: Org2CLI.defaultRepoRoot()))
+    store.setCorpusRoot(root)
+    await store.refreshAgenda()
+    let item = try XCTUnwrap(store.visibleAgendaItems.first { $0.headline == "Only task" })
+    store.selectAgendaItem(item)
+
+    XCTAssertTrue(store.handleWorkspaceKeyDown(keyDown(characters: "i", keyCode: 34)))
+    let live = try XCTUnwrap(store.visibleAgendaItems.first { $0.id == item.id })
+    let animation = try XCTUnwrap(store.agendaTodoAnimation(forLiveItem: live))
+    XCTAssertFalse(animation.isDeparting)
+    XCTAssertEqual(animation.state, .open)
+    XCTAssertEqual(live.todo, animation.item.todo)
+    try await waitForCondition(timeout: 10) { store.agendaTodoAnimations.isEmpty }
+  }
+
+  @MainActor
   func testAgendaRefreshCannotRestoreRowsDuringRepeatedDoneBurst() async throws {
     let root = FileManager.default.temporaryDirectory
       .appendingPathComponent("org2-workspace-agenda-done-refresh-barrier-\(UUID().uuidString)", isDirectory: true)

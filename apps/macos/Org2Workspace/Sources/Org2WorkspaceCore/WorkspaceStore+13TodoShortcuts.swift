@@ -49,6 +49,7 @@ extension WorkspaceStore {
       guard isCurrentDocumentCorpusContext(context) else { return }
       statusText = status.map { "\($0.label) -> \(target.title)" }
         ?? "\(newStatus) -> \(target.title)"
+      beginAgendaTodoAnimation(itemID: target.agendaItemID, keyword: newStatus)
       optimisticallyUpdateAgendaItem(id: target.agendaItemID, todo: newStatus)
       await refreshAfterHeadlineMutation(target)
       preserveAgendaSelectionAfterTodoMutation(
@@ -98,6 +99,7 @@ extension WorkspaceStore {
     // The entry pane keeps showing this heading while the selection moves on,
     // so play the same TODO animation as a change made in the document view.
     emitRenderedEntryEffect(OrgHTMLEntryEffect.todoChange(for: status), file: target.file, line: target.line)
+    beginAgendaTodoAnimation(itemID: target.agendaItemID, keyword: status.label)
     optimisticallyUpdateAgendaItem(id: target.agendaItemID, todo: status.label)
     if let nextSelection {
       cancelEntryPreviewWorkForAgendaKeyboardAdvance()
@@ -280,6 +282,7 @@ extension WorkspaceStore {
       guard isCurrentDocumentCorpusContext(context) else { return }
       statusText = status.map { "\($0.label) -> \(target.title)" }
         ?? "\(newStatus) -> \(target.title)"
+      beginAgendaTodoAnimation(itemID: target.agendaItemID, keyword: newStatus)
       optimisticallyUpdateAgendaItem(id: target.agendaItemID, todo: newStatus)
       await refreshAfterHeadlineMutation(target)
       preserveAgendaSelectionAfterTodoMutation(
@@ -355,6 +358,7 @@ extension WorkspaceStore {
       emitRenderedEntryEffect(.settle, file: target.file, line: target.line)
       guard isCurrentDocumentCorpusContext(context) else { return }
       statusText = "\(keyword) -> \(target.title)"
+      beginAgendaTodoAnimation(itemID: target.agendaItemID, keyword: keyword)
       optimisticallyUpdateAgendaItem(id: target.agendaItemID, todo: keyword)
       await refreshAfterHeadlineMutation(target)
     } catch {

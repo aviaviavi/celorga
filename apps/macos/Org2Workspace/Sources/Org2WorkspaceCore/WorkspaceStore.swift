@@ -4290,6 +4290,9 @@ public final class WorkspaceStore {
   /// `OrgHTMLEntryEffect`.
   var renderedEntryEffects: [OrgHTMLEntryEffect] = []
   var renderedEntryEffectCounter: UInt64 = 0
+  /// Agenda rows playing a TODO change animation; see `AgendaTodoAnimation`.
+  var agendaTodoAnimations: [AgendaTodoAnimation] = []
+  var agendaTodoAnimationCounter: UInt64 = 0
   var agendaRefreshDeferredForTodoShortcutBurst = false
   var agendaTodoShortcutMutationGeneration: UInt64 = 0
   var pendingAgendaRefreshAfterBlockEditing = false

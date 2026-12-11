@@ -2484,59 +2484,20 @@ struct AgendaItemListView: View {
 
   var body: some View {
     WorkspaceLazyCollection {
-      ForEach(store.agendaDisplaySections) { section in
+      // Departing rows keep a finished task in place while its TODO
+      // animation plays; see `AgendaTodoAnimation`.
+      ForEach(AgendaDisplayRows.sections(
+        store.agendaDisplaySections,
+        animations: store.agendaTodoAnimations
+      )) { section in
         Section {
-          ForEach(section.items) { item in
-            AgendaRow(
-              item: item,
-              sourceReference: store.corpusQualifiedPath(item.file, corpus: item.corpus) + ":\(item.lineForEditor)",
-              isSelected: store.selectedAgendaItemID == item.id,
-              isBulkSelected: store.isAgendaItemBulkSelected(item),
-              isEditable: store.isResultInActiveCorpus(item.corpus),
-              isAgentAssigned: store.isAgentAssignee(item.properties["ASSIGNEE"]),
-              isPersonalAssigned: store.isPersonalAssignee(item.properties["ASSIGNEE"]),
-              workState: CelorgaNames.property("ORG2_RUN_ID", in: item.properties) == nil
-                ? nil
-                : store.headingWorkState(properties: item.properties)?.state,
-              toggleBulkSelection: { store.toggleAgendaItemBulkSelection(item) },
-              setPriority: { priority in
-                Task { await store.applyPriorityShortcut(priority, to: .agenda(item)) }
-              }
-            )
-              .equatable()
-              .contentShape(Rectangle())
-              .onTapGesture {
-                let modifiers = NSApp.currentEvent?.modifierFlags ?? []
-                selectAgendaItem(item, modifiers: modifiers)
-              }
-              .workspaceAccessibleCollectionRow(
-                kind: "agenda",
-                id: item.id,
-                label: Org2Display.cleanInline(item.headline),
-                isSelected: store.selectedAgendaItemID == item.id,
-                open: { selectAgendaItem(item) }
-              )
-              .contextMenu {
-                WorkspaceLocationContextMenu(
-                  location: .agenda(item),
-                  showsHeadingActions: store.isResultInActiveCorpus(item.corpus),
-                  select: { store.selectAgendaItem(item) }
-                ) {
-                  Label("Open", systemImage: "calendar")
-                }
-
-                Divider()
-
-                Button {
-                  store.toggleAgendaItemBulkSelection(item)
-                } label: {
-                  Label(
-                    store.isAgendaItemBulkSelected(item) ? "Remove from Bulk Selection" : "Add to Bulk Selection",
-                    systemImage: store.isAgendaItemBulkSelected(item) ? "minus.square" : "checkmark.square"
-                  )
-                }
-              }
-              .workspaceLazyRow(id: AgendaRowIdentity.id(for: item, inSection: section.id))
+          ForEach(section.rows) { row in
+            switch row {
+            case .item(let item):
+              itemRow(item, sectionID: section.id)
+            case .departing(let animation):
+              departingRow(animation)
+            }
           }
         } header: {
           WorkspaceLazySectionHeader {
@@ -2545,12 +2506,88 @@ struct AgendaItemListView: View {
         }
       }
 
-      if store.agendaDisplaySections.isEmpty {
+      if store.agendaDisplaySections.isEmpty, store.agendaTodoAnimations.isEmpty {
         Text("No agenda items")
           .foregroundStyle(.secondary)
           .padding(WorkspaceDesign.contentInset)
       }
     }
+  }
+
+  /// A finished task's row, shown at its old position while its TODO
+  /// animation plays. It has already left the agenda, so it takes no input.
+  private func departingRow(_ animation: AgendaTodoAnimation) -> some View {
+    let item = animation.item
+    return AgendaRow(
+      item: item,
+      sourceReference: store.corpusQualifiedPath(item.file, corpus: item.corpus) + ":\(item.lineForEditor)",
+      isSelected: false,
+      isBulkSelected: false,
+      isEditable: store.isResultInActiveCorpus(item.corpus),
+      isAgentAssigned: store.isAgentAssignee(item.properties["ASSIGNEE"]),
+      isPersonalAssigned: store.isPersonalAssignee(item.properties["ASSIGNEE"]),
+      toggleBulkSelection: {},
+      todoAnimation: animation,
+      setPriority: { _ in }
+    )
+      .equatable()
+      .modifier(AgendaDepartingRowFade())
+      .accessibilityHidden(true)
+      .workspaceLazyRow(id: AgendaDisplayRow.departing(animation).id)
+  }
+
+  private func itemRow(_ item: AgendaItem, sectionID: String) -> some View {
+    AgendaRow(
+      item: item,
+      sourceReference: store.corpusQualifiedPath(item.file, corpus: item.corpus) + ":\(item.lineForEditor)",
+      isSelected: store.selectedAgendaItemID == item.id,
+      isBulkSelected: store.isAgendaItemBulkSelected(item),
+      isEditable: store.isResultInActiveCorpus(item.corpus),
+      isAgentAssigned: store.isAgentAssignee(item.properties["ASSIGNEE"]),
+      isPersonalAssigned: store.isPersonalAssignee(item.properties["ASSIGNEE"]),
+      workState: CelorgaNames.property("ORG2_RUN_ID", in: item.properties) == nil
+        ? nil
+        : store.headingWorkState(properties: item.properties)?.state,
+      toggleBulkSelection: { store.toggleAgendaItemBulkSelection(item) },
+      todoAnimation: store.agendaTodoAnimation(forLiveItem: item),
+      setPriority: { priority in
+        Task { await store.applyPriorityShortcut(priority, to: .agenda(item)) }
+      }
+    )
+      .equatable()
+      .contentShape(Rectangle())
+      .onTapGesture {
+        let modifiers = NSApp.currentEvent?.modifierFlags ?? []
+        selectAgendaItem(item, modifiers: modifiers)
+      }
+      .workspaceAccessibleCollectionRow(
+        kind: "agenda",
+        id: item.id,
+        label: Org2Display.cleanInline(item.headline),
+        isSelected: store.selectedAgendaItemID == item.id,
+        open: { selectAgendaItem(item) }
+      )
+      .contextMenu {
+        WorkspaceLocationContextMenu(
+          location: .agenda(item),
+          showsHeadingActions: store.isResultInActiveCorpus(item.corpus),
+          select: { store.selectAgendaItem(item) }
+        ) {
+          Label("Open", systemImage: "calendar")
+        }
+
+        Divider()
+
+        Button {
+          store.toggleAgendaItemBulkSelection(item)
+        } label: {
+          Label(
+            store.isAgendaItemBulkSelected(item) ? "Remove from Bulk Selection" : "Add to Bulk Selection",
+            systemImage: store.isAgendaItemBulkSelected(item) ? "minus.square" : "checkmark.square"
+          )
+        }
+      }
+      .workspaceLazyRow(id: AgendaRowIdentity.id(for: item, inSection: sectionID))
   }
 
   private func selectAgendaItem(
@@ -2746,11 +2783,14 @@ private struct AgendaRow: View, Equatable {
   let isPersonalAssigned: Bool
   var workState: HeadingWorkState? = nil
   let toggleBulkSelection: () -> Void
+  /// The TODO change animation this row is playing, if any.
+  var todoAnimation: AgendaTodoAnimation? = nil
   let setPriority: (String?) -> Void
 
   nonisolated static func == (lhs: AgendaRow, rhs: AgendaRow) -> Bool {
     lhs.item == rhs.item
       && lhs.workState == rhs.workState
+      && lhs.todoAnimation == rhs.todoAnimation
       && lhs.sourceReference == rhs.sourceReference
       && lhs.isSelected == rhs.isSelected
       && lhs.isBulkSelected == rhs.isBulkSelected
@@ -2777,6 +2817,13 @@ private struct AgendaRow: View, Equatable {
 
       HStack(spacing: 4) {
         StatusPill(text: item.todo ?? "TASK")
+          .modifier(AgendaTodoPillPop(animation: todoAnimation))
+          .overlay {
+            if let todoAnimation {
+              AgendaTodoPillEffect(animation: todoAnimation)
+                .id(todoAnimation.id)
+            }
+          }
         AgendaPriorityControl(
           priority: item.priority,
           isEditable: isEditable,
@@ -2789,6 +2836,13 @@ private struct AgendaRow: View, Equatable {
             .font(.body.weight(.medium))
             .lineLimit(1)
             .truncationMode(.tail)
+            .opacity(todoAnimation.map { $0.isDeparting ? $0.state.titleOpacity : 1 } ?? 1)
+            .overlay(alignment: .leading) {
+              if let todoAnimation {
+                AgendaTodoTitleSweep(animation: todoAnimation)
+                  .id(todoAnimation.id)
+              }
+            }
           if item.idValue != nil {
             Image(systemName: "link")
               .font(.caption)
