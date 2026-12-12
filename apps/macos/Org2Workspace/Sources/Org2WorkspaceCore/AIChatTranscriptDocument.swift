@@ -122,6 +122,7 @@ struct AIChatTranscriptDocument: View {
   let earlierTitle: String?
   let searchMessageID: UUID?
   let searchGeneration: Int
+  let searchQuery: String?
   let onEarlier: () -> Void
   let onPosition: (Double) -> Void
 
@@ -132,6 +133,7 @@ struct AIChatTranscriptDocument: View {
     earlierTitle: String?,
     searchMessageID: UUID?,
     searchGeneration: Int,
+    searchQuery: String? = nil,
     onEarlier: @escaping () -> Void,
     onPosition: @escaping (Double) -> Void
   ) {
@@ -141,6 +143,7 @@ struct AIChatTranscriptDocument: View {
     self.earlierTitle = earlierTitle
     self.searchMessageID = searchMessageID
     self.searchGeneration = searchGeneration
+    self.searchQuery = searchQuery
     self.onEarlier = onEarlier
     self.onPosition = onPosition
   }
@@ -330,6 +333,7 @@ struct AIChatTranscriptDocument: View {
         sending: store.isSendingAIChatMessage,
         status: store.aiChatMessages.isEmpty ? "Ask about your workspace, or request an edit to review." : store.aiChatStatusText,
         search: searchMessageID?.uuidString.lowercased(), searchGeneration: searchGeneration,
+        searchQuery: searchMessageID == nil ? nil : searchQuery,
         initialPosition: store.aiChatScrollPosition(isAssistantPanel: compact) ?? 1,
         compact: compact,
         live: liveInput.map(livePayload),
@@ -936,6 +940,8 @@ enum AIChatTranscriptHTML {
     let status: String
     let search: String?
     let searchGeneration: Int
+    /// The thread find query; every match in the transcript is highlighted.
+    var searchQuery: String? = nil
     var initialPosition: Double
     let compact: Bool
     let live: Live?
@@ -1125,7 +1131,7 @@ enum AIChatTranscriptHTML {
   .org2-table-scroll table.org2-resizable-table { max-width:none; }
   """
 
-  static let script = #"""
+  static let script = WorkspaceFindHighlight.functionSource + #"""
   (() => {
     let current = null, pending = null, pendingLive = null, hasPendingLive = false, nearBottom = true, searchToken = '';
     const threadNodes = new Map(), threadNodeLimit = 8;
@@ -1553,6 +1559,7 @@ enum AIChatTranscriptHTML {
       // documents. The installers skip tables and charts already enhanced.
       window.__org2InstallTables?.(root);
       window.__org2InstallCharts?.(root);
+      org2FindHighlight(data.searchQuery||'', data.search ? document.getElementById('message-'+data.search) : null);
       rememberThreadNodes(root,data.thread);
       const earlier=document.getElementById('earlier'); earlier.textContent=data.earlier||''; earlier.hidden=!data.earlier;
       const status=document.getElementById('status'); status.replaceChildren();
@@ -1724,6 +1731,7 @@ struct AIChatTranscriptWebView: NSViewRepresentable {
       && lhs.status == rhs.status
       && lhs.search == rhs.search
       && lhs.searchGeneration == rhs.searchGeneration
+      && lhs.searchQuery == rhs.searchQuery
       && lhs.initialPosition == rhs.initialPosition
       && lhs.compact == rhs.compact
       && lhs.stalled == rhs.stalled

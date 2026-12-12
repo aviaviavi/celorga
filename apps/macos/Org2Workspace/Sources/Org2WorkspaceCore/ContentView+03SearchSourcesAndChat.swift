@@ -2632,6 +2632,7 @@ struct AIChatView: View {
       earlierTitle: earlierTitle,
       searchMessageID: selectedThreadFindMessageID,
       searchGeneration: threadFindNavigationGeneration,
+      searchQuery: isShowingThreadFind ? threadFindQuery : nil,
       onEarlier: {
         if loadsEarlierDotMessages {
           guard let threadID = store.selectedAIChatThreadID else { return }

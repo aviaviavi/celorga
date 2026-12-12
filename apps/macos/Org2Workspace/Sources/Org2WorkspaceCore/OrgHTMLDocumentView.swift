@@ -1100,6 +1100,13 @@ struct OrgHTMLDocumentView: NSViewRepresentable {
       applyOutlineMoves(to: webView)
       applyHeadingWork(to: webView)
       applyProjectThreads(to: webView)
+      // The patch replaced nodes the match highlights pointed into.
+      if let query = searchQuery?.trimmingCharacters(in: .whitespacesAndNewlines), !query.isEmpty {
+        webView.callAsyncJavaScript(
+          WorkspaceFindHighlight.applyScript,
+          arguments: ["query": query], in: nil, in: .page
+        ) { _ in }
+      }
       Self.evaluateWithoutResult("window.__org2ReportViewportSourceLine?.();", in: webView)
       if scrollRequestID != scrollRequestIDAtPreservedLoad, let scrollRequest {
         scrollRequestIDAtPreservedLoad = scrollRequestID
@@ -1927,6 +1934,12 @@ struct OrgHTMLDocumentView: NSViewRepresentable {
       configuration.backwards = backwards
       guard !query.isEmpty else {
         webView.find(query, configuration: configuration) { _ in }
+        Task { @MainActor in
+          _ = try? await webView.callAsyncJavaScript(
+            WorkspaceFindHighlight.applyScript,
+            arguments: ["query": ""], in: nil, contentWorld: .page
+          )
+        }
         return
       }
       // WebKit find does not search a closed details subtree. Reveal only
@@ -1937,6 +1950,12 @@ struct OrgHTMLDocumentView: NSViewRepresentable {
           arguments: ["query": query],
           in: nil,
           contentWorld: .page
+        )
+        // Soft-highlight every match; WebKit's find selection marks the
+        // current one on top.
+        _ = try? await webView.callAsyncJavaScript(
+          WorkspaceFindHighlight.applyScript,
+          arguments: ["query": query], in: nil, contentWorld: .page
         )
         webView.find(query, configuration: configuration) { _ in }
       }

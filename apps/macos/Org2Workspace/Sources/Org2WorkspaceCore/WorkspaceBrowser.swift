@@ -530,11 +530,21 @@ struct WorkspaceWebView: NSViewRepresentable {
         configuration.caseSensitive = false
         configuration.wraps = true
         let model = self.model
+        // Soft-highlight every match from an isolated world, so the page's
+        // own scripts are untouched; the find selection marks the current one.
+        webView.evaluateJavaScript(
+          WorkspaceFindHighlight.evaluationScript(query: query),
+          in: nil, in: .defaultClient
+        ) { _ in }
         webView.find(query, configuration: configuration) { result in
           MainActor.assumeIsolated { model.reportFindResult(matchFound: result.matchFound) }
         }
       case .clearFind:
         webView.evaluateJavaScript("window.getSelection && window.getSelection().removeAllRanges(); null;")
+        webView.evaluateJavaScript(
+          WorkspaceFindHighlight.evaluationScript(query: ""),
+          in: nil, in: .defaultClient
+        ) { _ in }
       }
     }
 
