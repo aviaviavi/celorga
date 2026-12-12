@@ -1125,6 +1125,54 @@ extension WorkspaceStore {
       .contains(where: { $0 != source.destinationID })
   }
 
+  /// For a background post that asks other agents for a turn in a
+  /// single-agent chat: forks the chat into a shared room with its agent
+  /// and the requested ones, as a person's @mention would, and returns the
+  /// room's messages with the post and the turn requests appended. The
+  /// caller saves them and enqueues the dispatch IDs. Returns nil, and forks
+  /// nothing, when no requested name is an enabled agent other than the
+  /// chat's own. The chat the user is reading stays selected.
+  func sharedRoomForAIChatAgentTurnRequest(
+    from source: AIChatThread,
+    message: AIChatMessage,
+    requesterLabel: String,
+    responderTokens: [String]
+  ) -> (roomID: UUID, messages: [AIChatMessage], dispatchIDs: [UUID])? {
+    guard !source.isSharedRoom else { return nil }
+    let resolved = AIChatAgentTurnRequests.resolveResponderTokens(
+      responderTokens,
+      roomDestinationIDs: [source.destinationID],
+      destinations: enabledAIChatDestinations
+    )
+    guard resolved.destinationIDs.contains(where: { $0 != source.destinationID }),
+          let roomID = forkHydratedAIChatThread(
+            source.id,
+            selectsThread: false,
+            asSharedRoom: true
+          ),
+          let room = aiChatThreads.first(where: { $0.id == roomID })
+    else { return nil }
+    let post = AIChatMessage(
+      role: .assistant,
+      content: message.content,
+      createdAt: message.createdAt,
+      authorRuntime: message.authorRuntime,
+      authorLabel: message.authorLabel,
+      authorAgentRef: message.authorAgentRef,
+      source: message.source,
+      provenance: message.provenance
+    )
+    let requested = appendingAIChatAgentTurnRequests(
+      to: room.messages + [post],
+      in: room,
+      from: post,
+      requesterLabel: requesterLabel,
+      requesterDestinationID: nil,
+      responderTokens: responderTokens
+    )
+    return (roomID, requested.messages, requested.dispatchIDs)
+  }
+
   func aiChatDestinationThreadID(
     for text: String,
     sourceThreadID: UUID,

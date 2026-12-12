@@ -48,6 +48,12 @@ export interface QueueAIChatInboxMessageResult {
   turnStatus: "not-requested" | "unconfirmed";
   file: string;
   message: AIChatInboxMessage;
+  /**
+   * A turn request in a single-agent chat: Celorga continues the chat in a
+   * new shared room with its agent and the requested ones, and links the
+   * room from this chat.
+   */
+  continuesInSharedRoom?: boolean;
 }
 
 export function aiChatInboxDirectory(corpusRoot: string): string {
@@ -159,11 +165,10 @@ export function queueAIChatInboxMessage(
       throw new Error("thread has no valid single-agent destination; choose a configured agent in Celorga before thread send. No message was queued.");
     }
   }
-  if (requestedResponders.length > 0 && thread.isSharedRoom !== true) {
-    throw new Error("--request-turn needs a shared AI room; this thread has a single agent. "
-      + "No message was queued. Use celorga thread send THREAD --message TEXT --apply to request a single-agent turn. "
-      + "Omit --request-turn only for background message delivery; it will not start a turn.");
-  }
+  // A single-agent chat cannot hold a second agent. Celorga brings the
+  // requested agents in the way a person's @mention does: it continues the
+  // chat in a new shared room with both agents and links the room here.
+  const continuesInSharedRoom = requestedResponders.length > 0 && thread.isSharedRoom !== true;
   const turnStatus = options.send || requestedResponders.length > 0 ? "unconfirmed" : "not-requested";
   const message: AIChatInboxMessage = {
     schema: options.send ? AI_CHAT_SEND_SCHEMA : AI_CHAT_INBOX_SCHEMA,
@@ -191,12 +196,12 @@ export function queueAIChatInboxMessage(
     if (!matches) {
       throw new Error(`AI chat idempotency key already delivered a different message to ${canonicalThreadID}`);
     }
-    return { applied: false, changed: false, deliveryStatus: "delivered", turnStatus, file, message };
+    return { applied: false, changed: false, deliveryStatus: "delivered", turnStatus, file, message, ...(continuesInSharedRoom ? { continuesInSharedRoom } : {}) };
   }
   // The Swift consumer caps the complete UTF-8 envelope at 512,000 bytes.
   // Validate that exact representation before preview or publication.
   encodedJSONEnvelope(message);
-  if (!options.apply) return { applied: false, changed: true, deliveryStatus: "preview", turnStatus, file, message };
+  if (!options.apply) return { applied: false, changed: true, deliveryStatus: "preview", turnStatus, file, message, ...(continuesInSharedRoom ? { continuesInSharedRoom } : {}) };
   const published = publishJSONEnvelope(file, message, sameDelivery, "message");
   return {
     applied: published.applied,
@@ -205,5 +210,6 @@ export function queueAIChatInboxMessage(
     turnStatus,
     file,
     message: published.payload,
+    ...(continuesInSharedRoom ? { continuesInSharedRoom } : {}),
   };
 }

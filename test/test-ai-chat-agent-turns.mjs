@@ -65,7 +65,7 @@ try {
 
   const help = runCLI("thread", "post", "--help");
   assert.equal(help.status, 0, help.stderr);
-  assert.match(help.stdout, /Single-agent chats do not support this flag/);
+  assert.match(help.stdout, /In a single-agent chat, Celorga continues the chat in a new shared room/);
   assert.match(help.stdout, /Queuing a turn request does not confirm a started turn/);
 
   const messageOnly = runCLI("thread", "post", singleID, "--message", "FYI", "--author", "Worker");
@@ -113,20 +113,29 @@ try {
     /already queues a different message/,
   );
 
-  // Turn requests need a shared room.
+  // In a single-agent chat, a turn request brings the agent in through a
+  // shared room instead of sending the agent to some other thread.
+  const singlePreview = runCLI(
+    "thread", "post", singleID,
+    "--message", "Wake up",
+    "--author", "Worker",
+    "--request-turn", "codex",
+    "--json",
+  );
+  assert.equal(singlePreview.status, 0, singlePreview.stderr);
+  const singleResult = JSON.parse(singlePreview.stdout);
+  assert.equal(singleResult.deliveryStatus, "preview");
+  assert.equal(singleResult.continuesInSharedRoom, true);
+  assert.deepEqual(singleResult.message.requestedResponders, ["codex"]);
+  assert.equal(fs.readdirSync(path.dirname(queued.file)).length, 1, "a preview must not queue a second envelope");
   const single = runCLI(
     "thread", "post", singleID,
     "--message", "Wake up",
     "--author", "Worker",
     "--request-turn", "codex",
-    "--apply",
   );
-  assert.notEqual(single.status, 0);
-  assert.match(single.stderr, /needs a shared AI room/);
-  assert.match(single.stderr, /No message was queued/);
-  assert.match(single.stderr, /celorga thread send THREAD/);
-  assert.match(single.stderr, /will not start a turn/);
-  assert.equal(fs.readdirSync(path.dirname(queued.file)).length, 1, "rejection must not queue a second envelope");
+  assert.equal(single.status, 0, single.stderr);
+  assert.match(single.stdout, /continues it in a new shared room with @codex/);
 
   for (const request of [["--request-turn"], ["--request-turn="], ["--request-turn", "@"]]) {
     const invalid = runCLI("thread", "post", roomID, "--message", "FYI", "--author", "Worker", ...request);

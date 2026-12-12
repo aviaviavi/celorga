@@ -1119,8 +1119,31 @@ extension WorkspaceStore {
           return $0.id.uuidString < $1.id.uuidString
         }
         var requestedDispatchIDs: [UUID] = []
+        var sharedRoomRequest: (roomID: UUID, messages: [AIChatMessage], dispatchIDs: [UUID])?
         if let tokens = envelope.requestedResponders, !tokens.isEmpty {
-          if current.isSharedRoom,
+          if !current.isSharedRoom,
+             canRequestAIChatAgentTurns(in: current.id, transcriptURL: aiChatTranscriptURL),
+             let room = sharedRoomForAIChatAgentTurnRequest(
+               from: current,
+               message: message,
+               requesterLabel: authorLabel,
+               responderTokens: tokens
+             ) {
+            // A single-agent chat cannot hold a second agent. Bring the
+            // requested agent in the way a person's @mention does: continue
+            // this conversation in a shared room with both agents, and leave
+            // a link here so nobody loses the thread.
+            sharedRoomRequest = room
+            let names = room.messages
+              .filter { room.dispatchIDs.contains($0.id) }
+              .compactMap { $0.targetDestinationID.map(aiChatDestinationTitle) }
+            let who = names.isEmpty ? "another agent" : names.joined(separator: " + ")
+            messages.append(AIChatMessage(
+              role: .system,
+              content: "\(authorLabel) brought \(who) into this conversation. It continues in the shared room \(room.roomID.uuidString.lowercased()).",
+              createdAt: message.createdAt
+            ))
+          } else if current.isSharedRoom,
              canRequestAIChatAgentTurns(in: current.id, transcriptURL: aiChatTranscriptURL) {
             let requested = appendingAIChatAgentTurnRequests(
               to: messages,
@@ -1132,10 +1155,11 @@ extension WorkspaceStore {
             )
             messages = requested.messages
             requestedDispatchIDs = requested.dispatchIDs
-          } else if !current.isSharedRoom {
+          } else if !current.isSharedRoom,
+                    canRequestAIChatAgentTurns(in: current.id, transcriptURL: aiChatTranscriptURL) {
             messages.append(AIChatMessage(
               role: .system,
-              content: "\(authorLabel) asked for a turn, but only shared rooms accept agent turn requests.",
+              content: "\(authorLabel) asked \(tokens.map { "@" + $0.trimmingCharacters(in: .whitespaces).drop(while: { $0 == "@" }) }.joined(separator: ", ")) for a turn, but no other enabled agent has that name, so nothing ran.",
               createdAt: message.createdAt
             ))
           }
@@ -1147,6 +1171,15 @@ extension WorkspaceStore {
           shouldPersist: false
         )
         enqueueAIChatAgentTurnRequests(requestedDispatchIDs, in: current.id)
+        if let sharedRoomRequest {
+          updateAIChatThread(
+            sharedRoomRequest.roomID,
+            messages: sharedRoomRequest.messages,
+            notifiesForNewAssistantMessages: true,
+            shouldPersist: false
+          )
+          enqueueAIChatAgentTurnRequests(sharedRoomRequest.dispatchIDs, in: sharedRoomRequest.roomID)
+        }
       }
 
       // Delete the envelope only after this exact state generation reaches

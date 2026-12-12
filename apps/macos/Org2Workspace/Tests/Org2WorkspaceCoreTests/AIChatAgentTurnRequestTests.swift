@@ -425,6 +425,87 @@ final class AIChatAgentTurnRequestTests: XCTestCase {
     XCTAssertEqual(afterRetry, ["openClaw"])
   }
 
+  /// An agent in a single-agent chat asks another agent to join. The
+  /// conversation continues in a shared room with both agents, the way a
+  /// person's @mention forks it, instead of the agent having to find some
+  /// older thread of the other agent's.
+  @MainActor
+  func testBackgroundPostInASingleAgentChatBringsTheAgentInThroughASharedRoom() async throws {
+    let root = try makeRoot()
+    let recorder = AgentTurnRecorder()
+    let store = try makeStore(
+      root: root,
+      recorder: recorder,
+      codexReply: { _ in "unexpected" },
+      openClawReply: { _ in "The S3 export has 42 unique downloaders." }
+    )
+    let single = store.createAIChatThread(title: "Downloader counts", statusText: "", runtime: .codex)
+    XCTAssertFalse(single.isSharedRoom)
+    XCTAssertEqual(single.destinationID, codex)
+    let inbox = root
+      .appendingPathComponent(".org2", isDirectory: true)
+      .appendingPathComponent("ai-chat-inbox", isDirectory: true)
+    try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
+    func post(_ id: UUID, responders: [String]) throws {
+      let payload: [String: Any] = [
+        "schema": "org2:ai-chat-inbox-message:v1",
+        "id": id.uuidString.lowercased(),
+        "threadID": single.id.uuidString.lowercased(),
+        "content": "How many unique downloaders did org2 have?",
+        "createdAt": "2026-12-11T12:00:00.000Z",
+        "authorLabel": "Codex",
+        "requestedResponders": responders,
+      ]
+      try JSONSerialization.data(withJSONObject: payload)
+        .write(to: inbox.appendingPathComponent("\(id.uuidString.lowercased()).json"))
+    }
+
+    let requestID = UUID()
+    try post(requestID, responders: ["@openclaw"])
+    await store.drainAIChatInbox()
+    let room = try XCTUnwrap(store.aiChatThreads.first { $0.isSharedRoom })
+    try await waitUntil { !store.isAIChatThreadRunning(room.id) }
+
+    let calls = await recorder.calls
+    XCTAssertEqual(calls, ["openClaw"])
+    let prompts = await recorder.prompts
+    XCTAssertTrue(prompts[0].contains("How many unique downloaders"), prompts[0])
+
+    let joined = try XCTUnwrap(store.aiChatThreads.first { $0.id == room.id })
+    XCTAssertEqual(Set(joined.roomDestinationIDs), [codex, openClaw])
+    XCTAssertEqual(joined.roomDefaultDestinationID, codex)
+    XCTAssertEqual(
+      joined.messages.last { $0.role == .assistant }?.content,
+      "The S3 export has 42 unique downloaders."
+    )
+    XCTAssertTrue(joined.messages.contains {
+      $0.role == .assistant && $0.content.contains("How many unique downloaders")
+    })
+
+    let original = try XCTUnwrap(store.aiChatThreads.first { $0.id == single.id })
+    XCTAssertFalse(original.isSharedRoom)
+    XCTAssertTrue(original.messages.contains { $0.id == requestID })
+    let notice = try XCTUnwrap(original.messages.last { $0.role == .system })
+    XCTAssertTrue(notice.content.contains(room.id.uuidString.lowercased()), notice.content)
+    XCTAssertTrue(notice.content.contains("brought OpenClaw"), notice.content)
+    XCTAssertEqual(store.selectedAIChatThreadID, single.id, "the reader stays where they were")
+
+    // Redelivering the same envelope forks nothing and runs nothing again.
+    try post(requestID, responders: ["@openclaw"])
+    await store.drainAIChatInbox()
+    XCTAssertEqual(store.aiChatThreads.filter(\.isSharedRoom).count, 1)
+    let afterRetry = await recorder.calls
+    XCTAssertEqual(afterRetry, ["openClaw"])
+
+    // A name that matches no other enabled agent explains itself in place.
+    try post(UUID(), responders: ["@ghost"])
+    await store.drainAIChatInbox()
+    XCTAssertEqual(store.aiChatThreads.filter(\.isSharedRoom).count, 1)
+    let unresolved = try XCTUnwrap(store.aiChatThreads.first { $0.id == single.id }?.messages.last)
+    XCTAssertEqual(unresolved.role, .system)
+    XCTAssertTrue(unresolved.content.contains("@ghost"), unresolved.content)
+  }
+
   @MainActor
   func testCLIOperationConfiguresTheRoomLimit() async throws {
     let root = try makeRoot()

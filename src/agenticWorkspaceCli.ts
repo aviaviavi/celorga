@@ -263,7 +263,9 @@ const HELP = `Agentic workspace commands:
     --message sends the first prompt through the new chat's queue. Requires a Celorga consumer supporting create-thread:v1; queuing does not confirm the chat or a turn started.
   celorga thread repair [--dir CORPUS] [--apply] [--if-revision SHA256] [--watch --interval SECONDS] [--executable PATH] [--json]
   celorga thread post THREAD --message TEXT --author NAME [--agent-ref ID] [--source REF] [--idempotency-key KEY] [--request-turn AGENT ...] [--dir CORPUS] [--apply]
-    Message delivery only unless --request-turn names shared-room agents. Single-agent chats do not support this flag.
+    Message delivery only unless --request-turn names agents. In a shared room they each take a turn there (an agent
+    outside the room joins it). In a single-agent chat, Celorga continues the chat in a new shared room with its agent and
+    the requested ones, as a person's @mention does, and links the room from the chat.
     Preview writes nothing; --apply queues delivery for Celorga to consume. Queuing a turn request does not confirm a started turn.
   celorga thread send THREAD --message TEXT [--author NAME] [--idempotency-key KEY] [--dir CORPUS] [--apply]
     Explicit single-agent send through the existing queue. An active turn receives a queued follow-up; this does not steer it.
@@ -847,6 +849,8 @@ async function threadCommand(parsed: ParsedArgs): Promise<void> {
       result,
       `${delivery} ${action === "send" ? "single-agent send request" : "message"} for ${id}\n${action === "send"
         ? `Turn start unconfirmed. Celorga must consume the request with destination ${result.message.destinationID} available.\nUse celorga thread wait ${id} --after ${result.message.id} --until reply --dir CORPUS --timeout 60 to check for a reply.`
+        : responders && result.continuesInSharedRoom
+        ? `Turn request for ${responders}; turn start unconfirmed. This chat has one agent, so Celorga continues it in a new shared room with ${responders} and links the room from this chat.\nUse celorga thread list --json to find the room (titled "Shared: ..."), then celorga thread wait ROOM --until reply to check for a reply.`
         : responders
         ? `Turn request for ${responders}; turn start unconfirmed. Celorga resolves requests when it consumes the inbox; room limits and agent availability apply.\nUse celorga thread wait ${id} --after ${result.message.id} --until reply --dir CORPUS --timeout 60 to check for a reply.`
         : "No agent turn requested; message delivery only."}\n${result.file}`,

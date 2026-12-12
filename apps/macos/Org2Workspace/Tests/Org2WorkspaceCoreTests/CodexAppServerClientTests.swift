@@ -469,7 +469,11 @@ final class CodexAppServerClientTests: XCTestCase {
       // Agents must know what the chat surface and the agent network can do.
       XCTAssertTrue(prompt.contains("Celorga chat capabilities"))
       XCTAssertTrue(prompt.contains("live, sandboxed HTML, CSS, and JavaScript app"))
-      XCTAssertTrue(prompt.contains("@mention another agent in your reply"))
+      XCTAssertTrue(prompt.contains("Shared room: @mention it in your reply"))
+      // Pull the agent into this conversation, not an unrelated old thread.
+      XCTAssertTrue(prompt.contains("never message it in an unrelated older thread"))
+      XCTAssertTrue(prompt.contains("continues the conversation in a new shared room"))
+      XCTAssertTrue(prompt.contains("celorga thread create --destination @AGENT"))
       XCTAssertTrue(prompt.contains("--request-turn @AGENT"))
       XCTAssertTrue(prompt.contains("celorga thread send THREAD_ID"))
       XCTAssertTrue(prompt.contains("celorga_thread_send"))
