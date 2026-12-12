@@ -10,6 +10,7 @@ import {
   loadCompatibleSearchIndex,
   parseSearchMatchKind,
   refreshSearchIndexFiles,
+  refreshStaleTodoConfiguration,
   searchFilesByScan,
   searchIndexedCorpus,
   searchPayload,
@@ -134,7 +135,7 @@ export function cachedCompatibleSearchIndex(options: {
     // that, and keeps the per-file caches of unchanged files.
     try {
       const files = listOrgLikeFiles(rootDir, options.recursive, options.includeArchives);
-      const refreshed = refreshSearchIndexFiles(existing.index, files) ?? existing.index;
+      const refreshed = refreshSearchIndexFiles(existing.index, files, cachedConfigurationKey) ?? existing.index;
       remember(key, { signature, index: refreshed, path: existing.path });
       return { index: refreshed, path: existing.path, reloaded: false };
     } catch {
@@ -144,8 +145,14 @@ export function cachedCompatibleSearchIndex(options: {
   cache.delete(key);
   const loaded = loadCompatibleSearchIndex({ ...options, rootDir });
   if (!loaded) return null;
-  remember(key, { signature, index: loaded.index, path: loaded.path });
-  return { index: loaded.index, path: loaded.path, reloaded: true };
+  // Headings indexed under an older TODO configuration make every query scan
+  // those files line by line; re-derive them once, in memory.
+  const retagged = refreshStaleTodoConfiguration(loaded.index, cachedConfigurationKey);
+  const index = retagged ?? loaded.index;
+  remember(key, { signature, index, path: loaded.path });
+  // Save it once the worker is idle, so the next launch starts current.
+  if (retagged) scheduleSave(key);
+  return { index, path: loaded.path, reloaded: true };
 }
 
 /** Saves waiting for the worker to go idle, by cache key. */
@@ -236,7 +243,7 @@ function maintainedSearchIndex(
     skippedFiles = built.skippedFiles;
   } else {
     const before = new Set(index.files);
-    const refreshed = refreshSearchIndexFiles(index, files);
+    const refreshed = refreshSearchIndexFiles(index, files, cachedConfigurationKey);
     if (refreshed) {
       // Reread and added files are new objects; removed files are missing paths.
       const paths = new Set(refreshed.files.map((file) => file.path));

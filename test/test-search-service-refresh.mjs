@@ -75,6 +75,50 @@ try {
   ));
   assert.equal(saved.index.used, true);
   assert.equal(saved.results.length, 3);
+
+  // TODO sequences added to the corpus configuration after the index was
+  // built, with no note changed: the worker re-derives the stale headings
+  // from memory and saves them. Before, every query scanned and reparsed
+  // such files line by line, and could not skip them, for as long as they
+  // stayed unedited (seconds per query on a large corpus).
+  fs.writeFileSync(path.join(tmp, "notes.org"), "* WAITING Harbor plan\nHarbor appears in the body.\n", "utf8");
+  const reindexed = spawn("node", ["dist/search-service.js"], { env, stdio: ["pipe", "pipe", "inherit"] });
+  const reindexedLines = readline.createInterface({ input: reindexed.stdout })[Symbol.asyncIterator]();
+  const askReindexed = async (request) => {
+    reindexed.stdin.write(`${JSON.stringify(request)}\n`);
+    const { value } = await reindexedLines.next();
+    return JSON.parse(value);
+  };
+  try {
+    assert.equal((await askReindexed({ id: "c1", rootDir: tmp, refresh: true })).indexed.updatedFiles, 1);
+    const before = await askReindexed({ id: "c2", query: "harbor plan", ...query });
+    assert.equal(before.payload.results[0].todo, undefined, "WAITING is not a TODO keyword yet");
+  } finally {
+    reindexed.stdin.end();
+    await new Promise((resolve) => reindexed.once("exit", resolve));
+  }
+  fs.writeFileSync(path.join(tmp, "org2.json"), JSON.stringify({ todo: { sequences: ["TODO WAITING | DONE"] } }), "utf8");
+  const configured = spawn("node", ["dist/search-service.js"], { env, stdio: ["pipe", "pipe", "inherit"] });
+  const configuredLines = readline.createInterface({ input: configured.stdout })[Symbol.asyncIterator]();
+  const askConfigured = async (request) => {
+    configured.stdin.write(`${JSON.stringify(request)}\n`);
+    const { value } = await configuredLines.next();
+    return JSON.parse(value);
+  };
+  try {
+    const after = await askConfigured({ id: "c3", query: "harbor plan", ...query });
+    assert.equal(after.payload.results[0].todo, "WAITING");
+    assert.equal(after.payload.results[0].headingLine, 1);
+  } finally {
+    configured.stdin.end();
+    await new Promise((resolve) => configured.once("exit", resolve));
+  }
+  const { defaultSearchIndexPath } = await import("../dist/indexPaths.js");
+  process.env.ORG2_INDEX_HOME = indexHome;
+  const savedIndex = JSON.parse(fs.readFileSync(defaultSearchIndexPath(tmp), "utf8"));
+  const notes = savedIndex.files.find((file) => file.path.endsWith("notes.org"));
+  assert.match(notes.todoConfiguration, /WAITING/, "the re-derived headings were saved for the next launch");
+  assert.equal(notes.headings[0].todo, "WAITING");
 } finally {
   fs.rmSync(tmp, { recursive: true, force: true });
   fs.rmSync(indexHome, { recursive: true, force: true });

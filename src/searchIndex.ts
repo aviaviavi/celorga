@@ -344,11 +344,38 @@ export function updateSearchIndex(options: {
 }
 
 /**
- * Brings an in-memory index up to date with the files on disk: rereads files
- * whose size or modification time changed, adds new files, and drops removed
- * ones. Returns null when nothing changed.
+ * Re-derives the headings of indexed files whose TODO configuration is out of
+ * date, from the lines already in memory. Search answers such a file by
+ * scanning and parsing every line, and cannot skip it, so a corpus indexed
+ * before its TODO sequences changed searched several times slower until every
+ * file happened to change again. Returns null when every file is current.
  */
-export function refreshSearchIndexFiles(index: Org2SearchIndex, files: string[]): Org2SearchIndex | null {
+export function refreshStaleTodoConfiguration(
+  index: Org2SearchIndex,
+  configurationKey: (filePath: string) => string = todoConfigurationKey,
+): Org2SearchIndex | null {
+  if (index.todoWorkflowVersion !== 1) return null;
+  let changed = false;
+  const files = index.files.map((file) => {
+    const key = configurationKey(file.path);
+    if (file.headings && file.todoConfiguration === key) return file;
+    changed = true;
+    return { ...file, headings: buildSearchIndexHeadings(file.lines, file.path), todoConfiguration: key };
+  });
+  return changed ? { ...index, builtAt: new Date().toISOString(), files } : null;
+}
+
+/**
+ * Brings an in-memory index up to date with the files on disk: rereads files
+ * whose size or modification time changed, adds new files, drops removed
+ * ones, and re-derives headings whose TODO configuration changed. Returns
+ * null when nothing changed.
+ */
+export function refreshSearchIndexFiles(
+  index: Org2SearchIndex,
+  files: string[],
+  configurationKey?: (filePath: string) => string,
+): Org2SearchIndex | null {
   const rootDir = path.resolve(index.rootDir);
   const wanted = new Set(files.map((file) => path.resolve(file)));
   const kept: Org2SearchIndexFile[] = [];
@@ -363,7 +390,13 @@ export function refreshSearchIndexFiles(index: Org2SearchIndex, files: string[])
     try {
       const stat = fs.statSync(absolutePath);
       if (Math.trunc(stat.mtimeMs) === file.modifiedMs && stat.size === file.byteCount) {
-        kept.push(file);
+        const key = configurationKey?.(absolutePath);
+        if (key === undefined || (file.headings && file.todoConfiguration === key)) {
+          kept.push(file);
+          continue;
+        }
+        kept.push({ ...file, headings: buildSearchIndexHeadings(file.lines, absolutePath), todoConfiguration: key });
+        changed = true;
         continue;
       }
       const raw = fs.readFileSync(absolutePath, "utf8").replace(/\r\n/g, "\n");
