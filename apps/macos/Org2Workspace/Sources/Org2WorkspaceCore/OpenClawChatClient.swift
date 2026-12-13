@@ -486,8 +486,8 @@ public struct AIChatWorkspaceContext: Sendable {
   nonisolated static let chatCapabilities = """
   Celorga chat capabilities
 
-  - Bring another agent into this conversation; never message it in an unrelated older thread just because one exists. Shared room: @mention it in your reply. Any chat: =celorga thread post ORG2_AI_CHAT_THREAD_ID --message TEXT --author NAME --request-turn @AGENT --apply= (MCP =celorga_thread_post= with requestTurn); in a single-agent chat this continues the conversation in a new shared room with both agents and links it here.
-  - Separate work for another agent: start a new chat with =celorga thread create --destination @AGENT --message TEXT --idempotency-key KEY --apply= (MCP =celorga_thread_create=). Use =celorga thread send THREAD_ID --message TEXT --idempotency-key KEY --apply= (MCP =celorga_thread_send=) only to continue a single-agent chat already about this work. =celorga thread wait THREAD_ID --until reply= awaits a reply (a queued request does not confirm the turn started). Do not create an automation, workflow, cron job, scheduled task, or helper script just to deliver a message or trigger a turn.
+  - Bring another agent into this conversation; never message it in an unrelated older thread. Shared room: @mention it in your reply. Elsewhere, =celorga thread post ORG2_AI_CHAT_THREAD_ID --message TEXT --author NAME --request-turn @AGENT --apply= continues the conversation in a new shared room with both agents.
+  - Separate work: =celorga thread create --destination @AGENT= starts a new chat; =celorga thread send THREAD_ID= (MCP =celorga_thread_send=) only continues a chat about this work; =celorga thread wait= awaits a reply. Do not create an automation, workflow, cron job, scheduled task, or helper script just to deliver a message or trigger a turn.
   - Durable delegated work: =celorga run create --agent-ref ID= or =celorga todo assign --agent-ref ID=. Create an automation only for recurring or scheduled work.
   """
 
