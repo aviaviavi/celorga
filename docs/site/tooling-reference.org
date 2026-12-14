@@ -1623,6 +1623,20 @@ Google Drive publishing uses one authorization and four formats:
 - =google-sheets= renders deterministic ODS with one sheet per Org table and imports an editable Google Sheets workbook. A selection with no table fails before upload.
 - =google-drive-pdf= uploads a disclosure-safe fixed-layout PDF as an ordinary Drive file. The Mac publish sheet renders that PDF from the sealed HTML projection; direct CLI callers supply it with =--pdf-file FILE.pdf=.
 
+A deck built elsewhere, for example on an organization's PowerPoint template, can be published with =--to google-slides --pptx-file FILE.pptx=. Celorga uploads that file instead of its generated deck and Drive converts it to Google Slides. The note still goes through the publication checks, and the deck's slide text, speaker notes, and file properties are checked for local file paths, =file:= and =id:= links, Celorga properties, unconverted Org markup, hidden slides, PowerPoint comments, macros, and author metadata; any finding blocks the upload. After the upload Celorga waits until Drive stops changing the file, then records the Slides file in the published scope's property drawer: the usual file ID, URL, version, and publish time, plus =ORG2_PUBLISH_GOOGLE_SLIDES_MODIFIED_TIME= and =ORG2_PUBLISH_GOOGLE_SLIDES_PPTX_SHA256=. The next =--pptx-file= publish replaces that recorded file in place, so its ID and link stay the same, and needs no =--document-id=. Replacement is refused when the Slides file has comments, or when it was edited in Slides after the recorded upload unless =--discard-slides-edits= is given. A preview with an access token in the environment checks both without changing anything. Replacing a deck recorded this way with Celorga's generated deck is refused, because it would drop the template.
+
+#+begin_src sh
+# Preview: checks the deck text, and with a token, comments and Slides edits.
+CELORGA_GOOGLE_DRIVE_ACCESS_TOKEN="$TOKEN" \
+  celorga publish document --file talks/briefing.org --to google-slides \
+  --pptx-file talks/briefing.pptx
+
+# Upload, or replace the recorded Slides file in place.
+CELORGA_GOOGLE_DRIVE_ACCESS_TOKEN="$TOKEN" \
+  celorga publish document --file talks/briefing.org --to google-slides \
+  --pptx-file talks/briefing.pptx --apply
+#+end_src
+
 Images never need a temporary public URL. All four formats use the narrow =https://www.googleapis.com/auth/drive.file= scope and read a short-lived access token from =CELORGA_GOOGLE_DRIVE_ACCESS_TOKEN= by default; tokens are never accepted as command-line arguments or stored in the publication. A newly created file inherits the destination folder's Google Drive permissions, and Celorga does not alter those permissions. The initial implementation uses Drive's multipart import and therefore rejects upload artifacts over 5 MB; convert unsupported image formats, reduce embedded images, or use the web bundle destination for larger documents. Google documents support embedded PNG, JPEG, and GIF images; the safe Beamer PDF path supports PNG and JPEG.
 
 The macOS publish sheet performs Google's installed-desktop-app authorization flow in the system browser. It uses a random loopback callback port, a per-request PKCE verifier and =state= value, and the =drive.file= scope. The access and refresh credentials are stored in macOS Keychain; an expired access token is refreshed before the sheet passes it to the CLI process through the environment, never in command arguments. Several Google accounts can be connected at once; the sheet publishes with the account you choose and stores every account's credential in Keychain. To label each account it reads the account's email from Drive's =about= resource (or, for a calendar source, the primary calendar's name) with the scope already granted, so no extra identity scope is requested. Disconnecting removes only the selected account's credential from that Mac.

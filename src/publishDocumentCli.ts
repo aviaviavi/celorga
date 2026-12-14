@@ -41,6 +41,15 @@ import {
   type BucketTarget,
 } from "./publishBucket.js";
 import { BUCKET_GATE_DEPLOY_USAGE, runPublishBucketDeployGate } from "./bucketGateDeploy.js";
+import {
+  PPTX_MEDIA_TYPE,
+  checkSlidesPptxTarget,
+  inspectPptx,
+  publishPptxToGoogleSlides,
+  readSlidesPptxBinding,
+  recordSlidesPptxBinding,
+  type SlidesPptxRemoteState,
+} from "./publishPptxSlides.js";
 
 type PublishDestination = "web" | "beamer-pdf" | "bucket" | GoogleWorkspaceDestination;
 type OutputFormat = "text" | "json";
@@ -53,6 +62,8 @@ type PublishDocumentArguments = {
   outDir?: string;
   outFile?: string;
   pdfFile?: string;
+  pptxFile?: string;
+  discardSlidesEdits: boolean;
   documentId?: string;
   folderId?: string;
   expectedVersion?: string;
@@ -165,6 +176,7 @@ function usage(exitCode: number): never {
   celorga publish document --file FILE --to beamer-pdf --out-file FILE.pdf [--line N] [--replace-existing] [--apply] [--format text|json]
   celorga publish document --file FILE --to google-docs [--folder-id ID] [--line N] [--apply] [--format text|json]
   celorga publish document --file FILE --to google-slides [--folder-id ID] [--line N] [--apply] [--format text|json]
+  celorga publish document --file FILE --to google-slides --pptx-file FILE.pptx [--folder-id ID | --document-id ID --replace-existing] [--discard-slides-edits] [--line N] [--apply] [--format text|json]
   celorga publish document --file FILE --to google-sheets [--folder-id ID] [--line N] [--apply] [--format text|json]
   celorga publish document --file FILE --to google-drive-pdf --pdf-file FILE.pdf [--folder-id ID] [--line N] [--apply] [--format text|json]
   celorga publish document --file FILE --to google-docs|google-slides|google-sheets --document-id ID [--if-version VERSION] --replace-existing [--apply] [--format text|json]
@@ -180,7 +192,14 @@ Each link is an unguessable object ID; revoking deletes the object.
 --allow restricts a link to Google accounts (alice@example.com) or Google
 Workspace domains (@example.org). It requires a Celorga gate at the public
 base URL (see celorga publish bucket deploy-gate) and is refused otherwise.
-Replacing a link keeps its current access unless --allow or --public is given.`);
+Replacing a link keeps its current access unless --allow or --public is given.
+--pptx-file uploads a prebuilt PowerPoint deck as Google Slides instead of
+Celorga's generated deck. The deck text is checked for local paths, corpus
+links, Org markup, hidden slides, comments, and author metadata. The Slides
+file is recorded in the note (ORG2_PUBLISH_GOOGLE_SLIDES_*), and a later
+publish replaces that file in place, keeping its ID and link. Replacement is
+refused when the Slides file has comments, or was edited in Slides after the
+last upload unless --discard-slides-edits is given.`);
   process.exit(exitCode);
 }
 
@@ -198,6 +217,8 @@ function parseArguments(args: string[]): PublishDocumentArguments {
   let outDir: string | undefined;
   let outFile: string | undefined;
   let pdfFile: string | undefined;
+  let pptxFile: string | undefined;
+  let discardSlidesEdits = false;
   let documentId: string | undefined;
   let folderId: string | undefined;
   let expectedVersion: string | undefined;
@@ -230,6 +251,8 @@ function parseArguments(args: string[]): PublishDocumentArguments {
     } else if (argument === "--out-dir") outDir = requiredValue(args, index++, argument);
     else if (argument === "--out-file") outFile = requiredValue(args, index++, argument);
     else if (argument === "--pdf-file") pdfFile = requiredValue(args, index++, argument);
+    else if (argument === "--pptx-file") pptxFile = requiredValue(args, index++, argument);
+    else if (argument === "--discard-slides-edits") discardSlidesEdits = true;
     else if (argument === "--document-id") documentId = requiredValue(args, index++, argument);
     else if (argument === "--folder-id") folderId = requiredValue(args, index++, argument);
     else if (argument === "--if-version") expectedVersion = requiredValue(args, index++, argument);
@@ -252,6 +275,8 @@ function parseArguments(args: string[]): PublishDocumentArguments {
   if (line !== undefined && (!Number.isInteger(line) || line < 1)) throw new Error("--line must be a positive integer");
   if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(accessTokenEnv)) throw new Error("--access-token-env must name an environment variable");
   if (usesBucketOptions && destination !== "bucket") throw new Error("bucket options require --to bucket");
+  if (pptxFile && destination !== "google-slides") throw new Error("--pptx-file only applies to --to google-slides");
+  if (discardSlidesEdits && !pptxFile) throw new Error("--discard-slides-edits requires --pptx-file");
   if (destination === "bucket") {
     if (outDir || outFile) throw new Error("--out-dir and --out-file do not apply to --to bucket");
     if (documentId || folderId || expectedVersion) throw new Error("Google Drive options require a Google destination");
@@ -292,6 +317,8 @@ function parseArguments(args: string[]): PublishDocumentArguments {
     ...(outDir !== undefined ? { outDir } : {}),
     ...(outFile !== undefined ? { outFile } : {}),
     ...(pdfFile !== undefined ? { pdfFile } : {}),
+    ...(pptxFile !== undefined ? { pptxFile } : {}),
+    discardSlidesEdits,
     ...(documentId !== undefined ? { documentId } : {}),
     ...(folderId !== undefined ? { folderId } : {}),
     ...(expectedVersion !== undefined ? { expectedVersion } : {}),
@@ -334,6 +361,98 @@ function readPdfArtifact(pdfFile: string): Buffer {
   return bytes;
 }
 
+/**
+ * A Slides file published from a PowerPoint file would lose its template if
+ * Celorga's generated deck replaced it, so that replacement needs --pptx-file.
+ */
+function refuseGeneratedDeckOverPptx(arguments_: PublishDocumentArguments, file: string): void {
+  if (arguments_.destination !== "google-slides" || !arguments_.documentId) return;
+  const binding = readSlidesPptxBinding(fs.readFileSync(file, "utf8"), arguments_.line);
+  if (binding.pptxSha256 && binding.fileId === arguments_.documentId) {
+    throw new Error(`Google Slides file ${arguments_.documentId} was published from a PowerPoint file; pass --pptx-file FILE.pptx to replace it, or publish Celorga's generated deck as a new file`);
+  }
+}
+
+async function publishPptxDeck(
+  arguments_: PublishDocumentArguments,
+  prepared: ReturnType<typeof prepare>,
+): Promise<Record<string, unknown>> {
+  const pptxPath = path.resolve(arguments_.pptxFile!);
+  if (!fs.existsSync(pptxPath) || !fs.statSync(pptxPath).isFile()) throw new Error(`File not found: ${pptxPath}`);
+  const deck = inspectPptx(fs.readFileSync(pptxPath));
+  const binding = readSlidesPptxBinding(fs.readFileSync(prepared.file, "utf8"), arguments_.line);
+  const documentId = arguments_.documentId ?? binding.fileId;
+  if (documentId && arguments_.folderId) {
+    throw new Error(`--folder-id only applies to a new Slides file; this note already records ${documentId}`);
+  }
+  const warnings: string[] = [];
+  if (fs.statSync(pptxPath).mtimeMs < fs.statSync(prepared.file).mtimeMs) {
+    warnings.push("the note changed after the PowerPoint file was built; rebuild the deck if the change should be in it");
+  }
+  if (documentId && binding.pptxSha256 === deck.sha256 && binding.fileId === documentId) {
+    warnings.push("this exact PowerPoint file was already uploaded to the recorded Slides file");
+  }
+  if (documentId && binding.fileId === documentId && !binding.modifiedTime) {
+    warnings.push("no upload time is recorded, so edits made in Slides cannot be detected before this replacement");
+  }
+  const accessToken = String(brandEnv(arguments_.accessTokenEnv) || "").trim();
+  const base = {
+    destination: "google-slides",
+    action: documentId ? "update" : "create",
+    mimeType: GOOGLE_SLIDES_MIME_TYPE,
+    inputMediaType: PPTX_MEDIA_TYPE,
+    pptx: {
+      file: pptxPath,
+      bytes: deck.byteLength,
+      sha256: deck.sha256,
+      slides: deck.slideCount,
+      speakerNotes: deck.speakerNoteCount,
+      titles: deck.titles,
+    },
+    findings: deck.findings,
+    warnings,
+    maxArtifactBytes: GOOGLE_DRIVE_MULTIPART_MAX_BYTES,
+    requiredOAuthScope: GOOGLE_DRIVE_FILE_SCOPE,
+    sharing: "Google Drive permissions are inherited and are not changed by this command",
+    ...(documentId
+      ? { documentId, documentIdSource: arguments_.documentId ? "--document-id" : "recorded in the note" }
+      : {}),
+    ...(arguments_.folderId ? { folderId: arguments_.folderId } : {}),
+  };
+
+  if (!arguments_.apply) {
+    const blocked = [...deck.findings];
+    if (deck.byteLength > GOOGLE_DRIVE_MULTIPART_MAX_BYTES) blocked.push(`the PowerPoint file is larger than ${GOOGLE_DRIVE_MULTIPART_MAX_BYTES} bytes`);
+    let remote: SlidesPptxRemoteState | { checked: false; reason: string } | undefined;
+    if (documentId) {
+      if (accessToken) {
+        remote = await checkSlidesPptxTarget(documentId, binding, {
+          accessToken,
+          discardSlidesEdits: arguments_.discardSlidesEdits,
+        });
+        blocked.push(...remote.blocked);
+        delete (remote as { etag?: string }).etag;
+      } else {
+        remote = { checked: false, reason: `${arguments_.accessTokenEnv} is not set, so comments and Slides edits were not checked` };
+      }
+    }
+    if (blocked.length) process.exitCode = 2;
+    return { ...base, ...(remote ? { remote } : {}), blocked };
+  }
+
+  if (!accessToken) throw new Error(`Google Slides publishing requires ${arguments_.accessTokenEnv} in the environment`);
+  const result = await publishPptxToGoogleSlides(prepared.publication, deck, {
+    accessToken,
+    binding,
+    discardSlidesEdits: arguments_.discardSlidesEdits,
+    ...(documentId ? { documentId } : {}),
+    ...(arguments_.folderId ? { folderId: arguments_.folderId } : {}),
+  });
+  const current = fs.readFileSync(prepared.file, "utf8");
+  atomicWriteBuffer(prepared.file, Buffer.from(recordSlidesPptxBinding(current, result.binding, arguments_.line), "utf8"));
+  return { ...base, ...result, recordedIn: prepared.file };
+}
+
 function redactionCount(publication: PreparedPublishedDocument): number {
   return Object.values(publication.redactions).reduce((sum, count) => sum + count, 0);
 }
@@ -373,6 +492,21 @@ function printTextPreview(
     if (access) console.log(`access: ${access.kind === "unchanged" ? access.description : describeBucketAccess(access as BucketAccess)}`);
   } else if (arguments_.destination === "beamer-pdf") {
     console.log(`destination: Beamer PDF at ${String(destination.outFile || arguments_.outFile)}`);
+  } else if (arguments_.pptxFile) {
+    const pptx = destination.pptx as { file: string; slides: number; bytes: number };
+    console.log(`deck: ${pptx.file} (${pptx.slides} slide${pptx.slides === 1 ? "" : "s"}, ${pptx.bytes} bytes)`);
+    const target = destination.documentId
+      ? `replace Google Slides ${String(destination.documentId)} in place (${String(destination.documentIdSource)})`
+      : `new Google Slides${arguments_.folderId ? ` in folder ${arguments_.folderId}` : ""}`;
+    console.log(`destination: ${target}`);
+    if (destination.webViewLink) console.log(`url: ${String(destination.webViewLink)}`);
+    const remote = destination.remote as (SlidesPptxRemoteState & { checked?: false; reason?: string }) | undefined;
+    if (remote?.checked === false) console.log(`remote: not checked; ${remote.reason}`);
+    else if (remote) console.log(`remote: ${remote.comments ? "has comments" : "no comments"}; ${remote.editedSinceLastUpload === undefined ? "Slides edits cannot be detected" : remote.editedSinceLastUpload ? `edited in Slides since the last upload (${remote.modifiedTime})` : "no Slides edits since the last upload"}`);
+    for (const finding of (destination.findings as string[]) || []) console.log(`finding: ${finding}`);
+    for (const warning of (destination.warnings as string[]) || []) console.log(`warning: ${warning}`);
+    for (const reason of (destination.blocked as string[]) || []) console.log(`blocked: ${reason}`);
+    if (destination.recordedIn) console.log(`recorded: Slides file ${String(destination.fileId)} in ${String(destination.recordedIn)}`);
   } else if (arguments_.documentId) {
     const lastObserved = arguments_.expectedVersion ? `; last observed Drive version ${arguments_.expectedVersion}` : "";
     console.log(`destination: ${googleDestinationLabel(arguments_.destination)} ${arguments_.documentId}; current ETag checked before replacement${lastObserved}`);
@@ -473,7 +607,10 @@ export async function runPublishDocumentCommand(args: string[]): Promise<boolean
         slideCount: preparedBeamer.slideCount,
       };
     }
+  } else if (arguments_.pptxFile) {
+    destination = await publishPptxDeck(arguments_, prepared);
   } else {
+    refuseGeneratedDeckOverPptx(arguments_, prepared.file);
     if (arguments_.apply) {
       const accessToken = String(brandEnv(arguments_.accessTokenEnv) || "").trim();
       if (!accessToken) throw new Error(`${googleDestinationLabel(arguments_.destination)} publishing requires ${arguments_.accessTokenEnv} in the environment`);
