@@ -254,6 +254,9 @@ const threads = [
   assert.equal(slidesCommentLanding(threads[3], clean.titles).afterReplace, "not tied to a slide");
   assert.equal(slidesCommentLanding({ anchor: '{"page":"g1a2b3"}' }, clean.titles).afterReplace, "not tied to a numbered slide (anchored to Slides page g1a2b3)");
   assert.equal(slidesCommentLanding(threads[1], clean.titles, ["Quarterly plan"]).titleChanged, false);
+  // Shape-anchored comments name the shape pN_iM; the slide is still N.
+  assert.equal(slidesCommentLanding({ anchor: '{"page":"p2_i7"}' }, clean.titles).slide, 2);
+  assert.equal(slidesCommentLanding({ anchor: '{"r":"head","a":[{"shape":{"id":"p1_i3"}}]}' }, clean.titles).slide, 1);
 }
 
 {

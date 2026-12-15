@@ -452,7 +452,8 @@ export function slidesCommentLanding(thread: DriveComment, newTitles: string[], 
   const page = typeof anchor.page === "string"
     ? anchor.page
     : Array.isArray(anchor.pages) && typeof anchor.pages[0] === "string" ? anchor.pages[0] : undefined;
-  const match = /^p(\d+)$/.exec(page ?? "");
+  // A slide is pN; a shape on it is pN_iM.
+  const match = /^p(\d+)(?:_i\d+)?$/.exec(page ?? "") ?? (page ? null : /"p(\d+)(?:_i\d+)?"/.exec(thread.anchor ?? ""));
   const slide = match ? Number(match[1]) : undefined;
   const base = {
     author: thread.author?.displayName ?? "",
@@ -526,7 +527,7 @@ export async function checkSlidesPptxTarget(
   let oldTitlesUnavailable: string | undefined;
   if (hasComments) {
     let oldTitles: string[] | undefined;
-    if (current.mimeType === GOOGLE_SLIDES_MIME_TYPE && threads.some((thread) => /"p\d+"/.test(thread.anchor ?? ""))) {
+    if (current.mimeType === GOOGLE_SLIDES_MIME_TYPE && threads.some((thread) => /"p\d+(?:_i\d+)?"/.test(thread.anchor ?? ""))) {
       try {
         oldTitles = await currentSlideTitles(drive, fileId);
       } catch (error) {
