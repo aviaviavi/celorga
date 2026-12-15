@@ -427,6 +427,20 @@ function parseEntityAt(value: string, startIndex: number): ParsedInlineAt | null
   return rawInline<EntityNode>({ type: "Entity", raw, nameRaw: match[1] ?? "" }, startIndex + raw.length);
 }
 
+// Org's border rules for $...$: the opening sign is not preceded by another
+// dollar sign or followed by whitespace, the closing sign is not preceded by
+// whitespace, a comma, or a period, and it is followed by whitespace,
+// punctuation, or the end of the line. Without them, prose such as
+// "$38,000 to $25,000" would read as math.
+function isInlineDollarMath(value: string, startIndex: number, body: string, endIndex: number): boolean {
+  if (startIndex > 0 && value[startIndex - 1] === "$") return false;
+  if (/^\s/.test(body)) return false;
+  if (/[\s,.]$/.test(body)) return false;
+  const after = value[endIndex];
+  if (after !== undefined && /[\p{L}\p{N}_]/u.test(after)) return false;
+  return true;
+}
+
 function parseLatexFragmentAt(value: string, startIndex: number): ParsedInlineAt | null {
   if (value[startIndex] !== "$" && value[startIndex] !== "\\") return null;
   const rest = value.slice(startIndex);
@@ -436,7 +450,7 @@ function parseLatexFragmentAt(value: string, startIndex: number): ParsedInlineAt
     return rawInline<LatexFragmentNode>({ type: "LatexFragment", raw, display: true }, startIndex + raw.length);
   }
   match = /^\$([^$\n]+)\$/.exec(rest);
-  if (match) {
+  if (match && isInlineDollarMath(value, startIndex, match[1] ?? "", startIndex + match[0].length)) {
     const raw = match[0];
     return rawInline<LatexFragmentNode>({ type: "LatexFragment", raw, display: false }, startIndex + raw.length);
   }
