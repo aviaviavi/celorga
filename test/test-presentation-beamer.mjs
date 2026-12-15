@@ -137,4 +137,46 @@ assert.equal(
   assert.equal(plain.tex.includes("\\subtitle"), false);
 }
 
+// :noexport: and COMMENT headlines are dropped with their subtrees, and a
+// section whose body can't be exported gets a diagnostic instead of
+// silently disappearing.
+{
+  const deck = parseOrgToCanonicalAst([
+    "#+TITLE: Roadmap",
+    "* Kept",
+    "** Slide one",
+    "Visible.",
+    "** Draft slide :noexport:",
+    "Hidden draft.",
+    "* Appendix :noexport:",
+    "** Backup slide",
+    "Hidden backup.",
+    "* COMMENT Scratch",
+    "** Scratch slide",
+    "* Summary",
+    "Closing thoughts with no slide heading.",
+    "* Empty",
+    "",
+  ].join("\n"), { sourceRanges: true });
+  const result = renderPresentationToBeamer(deck);
+  const slideTitles = result.presentation.sections.flatMap((section) => section.slides.map((slide) => slide.title[0]?.value));
+  assert.deepEqual(slideTitles, ["Slide one"]);
+  assert.equal(result.tex.includes("Hidden"), false);
+  assert.equal(result.tex.includes("Appendix"), false);
+  assert.equal(result.tex.includes("Scratch"), false);
+  const dropped = result.diagnostics.find((diagnostic) => diagnostic.code === "section-body-dropped");
+  assert.ok(dropped, JSON.stringify(result.diagnostics));
+  assert.equal(dropped.severity, "warning");
+  assert.equal(dropped.line, 12);
+  assert.match(dropped.message, /Section "Summary" has no level-2 slide headlines/);
+  const empty = result.diagnostics.find((diagnostic) => diagnostic.code === "empty-section");
+  assert.ok(empty);
+  assert.match(empty.message, /"Empty"/);
+
+  const customTags = compilePresentation(parseOrgToCanonicalAst(
+    "#+EXCLUDE_TAGS: private\n* S\n** Public\n** Secret :private:\n** Plain :noexport:\n",
+  ));
+  assert.deepEqual(customTags.sections[0].slides.map((slide) => slide.title[0]?.value), ["Public", "Plain"]);
+}
+
 console.log("presentation beamer tests passed");

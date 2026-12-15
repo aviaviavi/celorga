@@ -384,6 +384,38 @@ function compileSlide(headline: HeadlineNode, diagnostics: PresentationDiagnosti
   };
 }
 
+// Org drops headlines tagged with an exclude tag (=noexport= unless
+// #+EXCLUDE_TAGS: says otherwise) and COMMENT headlines, with their subtrees.
+function presentationExcludeTags(doc: DocumentNode): Set<string> {
+  const values = keywordValues(doc, "EXCLUDE_TAGS");
+  const tags = values.flatMap((value) => value.split(/[\s:]+/)).filter(Boolean);
+  return new Set(tags.length > 0 ? tags : ["noexport"]);
+}
+
+function pruneExcludedHeadlines(nodes: Node[], excludeTags: Set<string>): Node[] {
+  const result: Node[] = [];
+  for (const node of nodes) {
+    if (node.type !== "Headline") {
+      result.push(node);
+      continue;
+    }
+    if (node.commented || (node.tags ?? []).some((tag) => excludeTags.has(tag))) continue;
+    result.push({ ...node, children: pruneExcludedHeadlines(node.children, excludeTags) });
+  }
+  return result;
+}
+
+function hasExportableBody(nodes: Node[]): boolean {
+  return nodes.some((node) => {
+    if (node.type === "Headline" || node.type === "Planning" || node.type === "Clock") return false;
+    if (node.type === "CommentLine" || node.type === "PropertyDrawer" || node.type === "Drawer") return false;
+    if (node.type === "KeywordLine" || node.type === "DirectiveLine") return false;
+    if (node.type === "Text") return node.value.trim().length > 0;
+    if (node.type === "Paragraph") return inlinePlainText(node.children).trim().length > 0;
+    return true;
+  });
+}
+
 function collectFrameHeadlines(nodes: Node[], frameLevel: number): HeadlineNode[] {
   const result: HeadlineNode[] = [];
   for (const node of nodes) {
@@ -394,8 +426,12 @@ function collectFrameHeadlines(nodes: Node[], frameLevel: number): HeadlineNode[
   return result;
 }
 
-export function compilePresentation(doc: DocumentNode): PresentationDocument {
-  const metadata = presentationMetadata(doc);
+export function compilePresentation(sourceDocument: DocumentNode): PresentationDocument {
+  const metadata = presentationMetadata(sourceDocument);
+  const doc: DocumentNode = {
+    ...sourceDocument,
+    children: pruneExcludedHeadlines(sourceDocument.children, presentationExcludeTags(sourceDocument)),
+  };
   const diagnostics: PresentationDiagnostic[] = [];
   const sections: PresentationSection[] = [];
   const sectionLevel = Math.max(1, metadata.frameLevel - 1);
@@ -411,10 +447,30 @@ export function compilePresentation(doc: DocumentNode): PresentationDocument {
   } else {
     for (const headline of topHeadlines) {
       if (headline.level !== sectionLevel) continue;
+      const slides = collectFrameHeadlines(headline.children, metadata.frameLevel)
+        .map((frame) => compileSlide(frame, diagnostics));
+      const sectionTitle = inlinePlainText(headline.title).trim() || "(untitled)";
+      const line = sourceRangeOf(headline)?.startLine;
+      if (hasExportableBody(splitHeadlineMetadata(headline).body)) {
+        diagnostics.push({
+          severity: "warning",
+          code: "section-body-dropped",
+          message: slides.length === 0
+            ? `Section "${sectionTitle}" has no level-${metadata.frameLevel} slide headlines, so its body is not exported. Put the text under a level-${metadata.frameLevel} heading, or tag the section :noexport:.`
+            : `Text directly under section "${sectionTitle}" is not exported. Move it under a level-${metadata.frameLevel} slide heading.`,
+          ...(line ? { line } : {}),
+        });
+      } else if (slides.length === 0) {
+        diagnostics.push({
+          severity: "warning",
+          code: "empty-section",
+          message: `Section "${sectionTitle}" has no level-${metadata.frameLevel} slide headlines and exports as an empty section.`,
+          ...(line ? { line } : {}),
+        });
+      }
       sections.push({
         title: headline.title,
-        slides: collectFrameHeadlines(headline.children, metadata.frameLevel)
-          .map((frame) => compileSlide(frame, diagnostics)),
+        slides,
         sourceRange: sourceRangeOf(headline),
       });
     }

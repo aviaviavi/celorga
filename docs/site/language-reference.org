@@ -631,6 +631,8 @@ For pdfLaTeX compatibility, common Unicode arrows, comparison operators, checkma
 
 The frame level defaults to 2 and follows the familiar Org convention in =#+OPTIONS: H:2=: level-one headlines become sections and level-two headlines become slides. =#+CELORGA_SLIDE_LEVEL:=, =#+SLIDE_LEVEL:=, and legacy =#+BEAMER_FRAME_LEVEL:= can set the level explicitly. =toc:t= adds an outline frame.
 
+Headlines tagged =:noexport:= and =COMMENT= headlines are left out with their subtrees. =#+EXCLUDE_TAGS:= replaces the default =noexport= tag list. Text written directly under a section headline has no slide to go on, so export reports a =section-body-dropped= warning for it, and an =empty-section= warning for a section with no slides.
+
 A minimal talk is ordinary Org-shaped text:
 
 #+begin_src org
