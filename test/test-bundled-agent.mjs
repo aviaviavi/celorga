@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { fileURLToPath } from "node:url";
 import { runBundledAgent } from "../dist/bundledAgent.js";
 
 const tools = [{ name: "org2_workspace_read", description: "Read", inputSchema: { type: "object" } }];
@@ -104,7 +105,7 @@ const server = createServer(async (req, res) => {
 server.listen(0, "127.0.0.1");
 await once(server, "listening");
 try {
-  const child = spawn(process.execPath, [new URL("../dist/bundled-agent.js", import.meta.url).pathname], { stdio: ["pipe", "pipe", "pipe"] });
+  const child = spawn(process.execPath, [fileURLToPath(new URL("../dist/bundled-agent.js", import.meta.url))], { stdio: ["pipe", "pipe", "pipe"] });
   const exit = once(child, "exit");
   let stdout = "";
   let stderr = "";
