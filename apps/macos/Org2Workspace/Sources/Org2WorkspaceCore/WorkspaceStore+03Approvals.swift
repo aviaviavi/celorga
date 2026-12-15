@@ -2903,6 +2903,8 @@ extension WorkspaceStore {
       copyFileReference(path: source.file, line: block.startLine)
     case .delete:
       confirmAndDeleteRenderedEntry(block)
+    case .deleteListItem(let startLine, let endLine):
+      Task { await deleteRenderedListItem(startLine: startLine, endLine: endLine) }
     case .togglePin:
       guard let source = selectedEntrySource, case .heading(let heading) = block.rendered else { return }
       let lines = source.text.split(separator: "\n", omittingEmptySubsequences: false)
@@ -3510,6 +3512,53 @@ extension WorkspaceStore {
       errorText = error.localizedDescription
       statusText = "Cut failed"
     }
+  }
+
+  /// Deletes one list item, with its continuation lines and nested items,
+  /// from a right-click in the rendered document. The entry menu's Delete
+  /// removes the whole heading; this removes only the item.
+  @discardableResult
+  func deleteRenderedListItem(startLine: Int, endLine: Int) async -> Bool {
+    guard let source = selectedEntrySource, source.isEditable else {
+      statusText = "This entry is read-only"
+      return false
+    }
+    guard let range = Self.renderedListItemDeletionRange(startLine: startLine, endLine: endLine, in: source) else {
+      statusText = "Could not resolve that list item"
+      return false
+    }
+    let block = OrgEditableBlock(
+      startLine: range.startLine,
+      endLineExclusive: range.endLineExclusive,
+      rawText: range.text,
+      rendered: .listItem(indent: 0, marker: "-", checkbox: nil, text: range.text)
+    )
+    guard await deleteBlock(block) else { return false }
+    statusText = "Deleted list item"
+    return true
+  }
+
+  /// The source range of a rendered list item, or nil when the lines no
+  /// longer hold a list item (the file changed) or the range would cross a
+  /// heading.
+  nonisolated static func renderedListItemDeletionRange(
+    startLine: Int,
+    endLine: Int,
+    in source: EntrySource
+  ) -> (startLine: Int, endLineExclusive: Int, text: String)? {
+    let lines = normalizeLineEndings(source.text)
+      .split(separator: "\n", omittingEmptySubsequences: false)
+      .map(String.init)
+    let startIndex = startLine - source.startLine
+    let endIndex = endLine - source.startLine
+    guard startIndex >= 0, endIndex >= startIndex, endIndex < lines.count else { return nil }
+    let first = lines[startIndex]
+    guard first.range(of: #"^(?:[ \t]*[-+]|[ \t]+\*|[ \t]*[0-9]+[.)])(?:[ \t]|$)"#, options: .regularExpression) != nil
+    else { return nil }
+    for index in startIndex...endIndex where headingLevel(lines[index]) != nil {
+      return nil
+    }
+    return (startLine, endLine + 1, lines[startIndex...endIndex].joined(separator: "\n"))
   }
 
   private func confirmAndDeleteRenderedEntry(_ block: OrgEditableBlock) {

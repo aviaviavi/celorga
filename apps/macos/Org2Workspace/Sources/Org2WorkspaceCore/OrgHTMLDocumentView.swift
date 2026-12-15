@@ -500,6 +500,9 @@ enum OrgHTMLRenderedEntryAction: Sendable {
   case copyReference
   case delete
   case togglePin
+  /// Delete one list item (with its nested items), given its inclusive
+  /// source line range from the rendered =<li>=.
+  case deleteListItem(startLine: Int, endLine: Int)
 }
 
 private enum EntryContextMenuTag: Int {
@@ -535,6 +538,7 @@ private enum EntryContextMenuTag: Int {
   case archive
   case copyPlainText
   case togglePin
+  case deleteListItem
 
   var action: OrgHTMLRenderedEntryAction? {
     switch self {
@@ -570,6 +574,8 @@ private enum EntryContextMenuTag: Int {
     case .archive: .archive
     case .copyPlainText: .copyPlainText
     case .togglePin: .togglePin
+    // Needs the right-clicked item's range; the coordinator supplies it.
+    case .deleteListItem: nil
     }
   }
 
@@ -582,7 +588,7 @@ private enum EntryContextMenuTag: Int {
          .todo, .todoInProgress, .todoDone, .todoCanceled, .todoToggle,
          .deadlineToday, .deadlineTomorrow, .deadlineNextMonday, .deadlineNextMonth,
          .priorityA, .priorityB, .priorityC, .priorityClear,
-         .encrypt, .decrypt, .cut, .delete:
+         .encrypt, .decrypt, .cut, .delete, .deleteListItem:
       true
     }
   }
@@ -942,6 +948,7 @@ struct OrgHTMLDocumentView: NSViewRepresentable {
     var peekEncryptedText: (@MainActor (Int) -> Void)?
     var allowsEntryContextMenu = true
     var entryContextMenuLine: Int?
+    var entryContextMenuListItemLines: ClosedRange<Int>?
     private var linkContextMenuHandler: OrgLinkContextMenu.MenuHandler?
     var reportStatus: @MainActor (String) -> Void = { _ in }
     var allowsCheckboxMutations = false
@@ -1309,7 +1316,14 @@ struct OrgHTMLDocumentView: NSViewRepresentable {
               let x = (payload["x"] as? NSNumber)?.doubleValue,
               let y = (payload["y"] as? NSNumber)?.doubleValue
         else { return }
-        presentEntryContextMenu(line: line, x: x, y: y)
+        let itemLine = (payload["itemLine"] as? NSNumber)?.intValue ?? 0
+        let itemEndLine = (payload["itemEndLine"] as? NSNumber)?.intValue ?? itemLine
+        presentEntryContextMenu(
+          line: line,
+          listItemLines: itemLine > 0 ? itemLine...max(itemLine, itemEndLine) : nil,
+          x: x,
+          y: y
+        )
       case OrgLinkContextMenu.messageHandlerName:
         guard let request = OrgLinkContextMenu.request(fromMessageBody: message.body) else { return }
         presentLinkContextMenu(request)
@@ -1394,10 +1408,15 @@ struct OrgHTMLDocumentView: NSViewRepresentable {
           if (!entry) return;
           const line = Number(entry.dataset.org2StartLine || 0);
           if (!line) return;
+          const item = target?.closest('li[data-org2-start-line]');
+          const itemLine = item && entry.contains(item) ? Number(item.dataset.org2StartLine || 0) : 0;
+          const itemEndLine = itemLine ? Number(item.dataset.org2EndLine || itemLine) : 0;
           event.preventDefault();
           event.stopPropagation();
           window.webkit.messageHandlers.\(Self.entryContextMenuMessageHandlerName).postMessage({
             line,
+            itemLine,
+            itemEndLine,
             x: event.clientX,
             y: event.clientY
           });
@@ -1406,9 +1425,10 @@ struct OrgHTMLDocumentView: NSViewRepresentable {
       """
     }
 
-    func presentEntryContextMenu(line: Int, x: Double, y: Double) {
+    func presentEntryContextMenu(line: Int, listItemLines: ClosedRange<Int>? = nil, x: Double, y: Double) {
       guard let webView else { return }
       entryContextMenuLine = line
+      entryContextMenuListItemLines = listItemLines
       let menu = makeEntryContextMenu()
       let point = (webView as? OrgHTMLDocumentWebView)?.consumeContextMenuLocation()
         ?? Self.fallbackEntryContextMenuPoint(
@@ -1435,6 +1455,7 @@ struct OrgHTMLDocumentView: NSViewRepresentable {
       let menu: NSMenu
       if request.line > 0, allowsEntryContextMenu {
         entryContextMenuLine = request.line
+        entryContextMenuListItemLines = nil
         menu = makeEntryContextMenu()
         menu.insertItem(.separator(), at: 0)
       } else {
@@ -1497,6 +1518,13 @@ struct OrgHTMLDocumentView: NSViewRepresentable {
     func makeEntryContextMenu() -> NSMenu {
       let menu = NSMenu(title: "Entry")
       menu.autoenablesItems = false
+
+      // A right-click on a list item offers to delete just that item, so the
+      // entry's Delete (the whole heading) isn't the only delete in reach.
+      if entryContextMenuListItemLines != nil {
+        menu.addItem(contextMenuItem("Delete List Item", symbol: "minus.circle", tag: .deleteListItem))
+        menu.addItem(.separator())
+      }
 
       menu.addItem(contextMenuItem("Entry View", symbol: "doc.text.magnifyingglass", tag: .entryView))
       menu.addItem(contextMenuItem("Edit Entry", symbol: "square.and.pencil", tag: .edit))
@@ -1576,7 +1604,7 @@ struct OrgHTMLDocumentView: NSViewRepresentable {
       menu.addItem(contextMenuItem("Cut", symbol: "scissors", tag: .cut))
       menu.addItem(contextMenuItem("Copy Reference", symbol: "link", tag: .copyReference))
       menu.addItem(.separator())
-      menu.addItem(contextMenuItem("Delete", symbol: "trash", tag: .delete))
+      menu.addItem(contextMenuItem("Delete Entry…", symbol: "trash", tag: .delete))
       return menu
     }
 
@@ -1632,9 +1660,14 @@ struct OrgHTMLDocumentView: NSViewRepresentable {
 
     func performEntryContextMenuAction(tag rawTag: Int) {
       guard let line = entryContextMenuLine,
-            let tag = EntryContextMenuTag(rawValue: rawTag),
-            let action = tag.action
+            let tag = EntryContextMenuTag(rawValue: rawTag)
       else { return }
+      if tag == .deleteListItem {
+        guard let lines = entryContextMenuListItemLines else { return }
+        performEntryAction(.deleteListItem(startLine: lines.lowerBound, endLine: lines.upperBound), line)
+        return
+      }
+      guard let action = tag.action else { return }
       performEntryAction(action, line)
     }
 

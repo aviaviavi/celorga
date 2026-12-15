@@ -25037,7 +25037,8 @@ final class Org2ModelsTests: XCTestCase {
     XCTAssertTrue(titles.contains("Encrypt / Decrypt"))
     XCTAssertTrue(titles.contains("Copy"))
     XCTAssertTrue(titles.contains("Cut"))
-    XCTAssertTrue(titles.contains("Delete"))
+    XCTAssertTrue(titles.contains("Delete Entry…"))
+    XCTAssertFalse(titles.contains("Delete List Item"), "only a right-click on a list item offers it")
     XCTAssertEqual(menu.items.first(where: { $0.title == "Todo Status" })?.submenu?.items.map(\.title), [
       "TODO", "In Progress", "Done", "Canceled", "", "Toggle"
     ])
@@ -25050,6 +25051,50 @@ final class Org2ModelsTests: XCTestCase {
       coordinator.performEntryContextMenuAction(tag: copyItem.tag)
     }
     XCTAssertEqual(copiedLine, 1)
+  }
+
+  @MainActor
+  func testRenderedListItemContextMenuDeletesOnlyThatItem() {
+    let coordinator = OrgHTMLDocumentView.Coordinator()
+    coordinator.source = EntrySource(
+      file: "/tmp/context-menu.org",
+      startLine: 1,
+      endLineExclusive: 7,
+      text: "* Celorga items\n\n- [ ] first\n  - [ ] nested\n- [ ] second\n",
+      isSubtree: false
+    )
+    coordinator.entryContextMenuLine = 1
+    coordinator.entryContextMenuListItemLines = 3...4
+    var dispatched: OrgHTMLRenderedEntryAction?
+    var dispatchedLine: Int?
+    coordinator.performEntryAction = { action, line in
+      dispatched = action
+      dispatchedLine = line
+    }
+    let menu = coordinator.makeEntryContextMenu()
+    XCTAssertEqual(menu.items.first?.title, "Delete List Item")
+    XCTAssertTrue(menu.items.map(\.title).contains("Delete Entry…"))
+    coordinator.performEntryContextMenuAction(tag: menu.items[0].tag)
+    guard case .deleteListItem(let start, let end) = dispatched else {
+      return XCTFail("expected a list item delete, got \(String(describing: dispatched))")
+    }
+    XCTAssertEqual(start, 3)
+    XCTAssertEqual(end, 4)
+    XCTAssertEqual(dispatchedLine, 1)
+
+    let script = OrgHTMLDocumentView.Coordinator.entryContextMenuInstallationScript
+    XCTAssertTrue(script.contains("closest('li[data-org2-start-line]')"))
+    XCTAssertTrue(script.contains("itemEndLine"))
+
+    let source = coordinator.source!
+    let range = WorkspaceStore.renderedListItemDeletionRange(startLine: 3, endLine: 4, in: source)
+    XCTAssertEqual(range?.startLine, 3)
+    XCTAssertEqual(range?.endLineExclusive, 5)
+    XCTAssertEqual(range?.text, "- [ ] first\n  - [ ] nested")
+    // The heading line and stale ranges are refused rather than deleted.
+    XCTAssertNil(WorkspaceStore.renderedListItemDeletionRange(startLine: 1, endLine: 3, in: source))
+    XCTAssertNil(WorkspaceStore.renderedListItemDeletionRange(startLine: 2, endLine: 2, in: source))
+    XCTAssertNil(WorkspaceStore.renderedListItemDeletionRange(startLine: 5, endLine: 9, in: source))
   }
 
   @MainActor
