@@ -243,6 +243,8 @@ Long chats display a page of messages at a time. Use *Earlier messages*, *Newer 
 
 The chat microphone keeps the screen awake while dictation is recording so you can follow the live transcript without touching the phone. Normal auto-lock behavior resumes when recording stops. Leaving the app stops recording and preserves the draft.
 
+Dictation uses Apple Speech until you download the on-device speech model under *Settings → Dictation* (about 465 MB, English only). The first tap on the microphone offers the download once. The model is Parakeet, the speech model Fluid Voice uses on the Mac. With it, the text you see while speaking is a preview, and stopping replaces it with a final pass over the whole recording. Audio stays on the phone either way. You can turn the model off or remove it in the same place.
+
 Developers can also [[https://github.com/aviaviavi/celorga/tree/main/apps/ios][build the iOS app from source]].
 
 * Coming from Emacs Org mode?

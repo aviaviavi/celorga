@@ -75,7 +75,7 @@ final class AudioApprovalController: ObservableObject {
   private var speechWatchdog: Task<Void, Never>?
   private var synthesizer: AVSpeechSynthesizer?
   private let callObserver = CXCallObserver()
-  private let transcriber = MobileVoiceTranscriber()
+  private let transcriber = MobileVoiceTranscriber(allowsOnDeviceModel: false)
   private var observers: [NSObjectProtocol] = []
   private var approvalsSubscription: AnyCancellable?
   private var deliveryIDs: [AudioApprovalTarget: UUID] = [:]

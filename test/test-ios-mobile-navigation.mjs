@@ -328,3 +328,59 @@ assert.match(remoteStore, /"\/v1\/threads\/\\\(threadID\.uuidString\)\/outputs"/
 assert.match(remoteCoordinator, /components\[3\] == "outputs"/);
 assert.match(remoteViews, /\.quickLookPreview\(\$quickLookURL\)/, "Published PDFs open in Quick Look after downloading from the host");
 console.log("iOS thread outputs tests passed");
+
+// On-device dictation: the composers use the downloaded Parakeet model
+// through FluidAudio, and everything else keeps Apple Speech.
+{
+  const ios = "apps/ios/Org2Mobile";
+  const read = (file) => readFileSync(resolve(ios, file), "utf8");
+  const project = read("Org2Mobile.xcodeproj/project.pbxproj");
+  const resolved = JSON.parse(read("Org2Mobile.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"));
+  const transcriber = read("Org2Mobile/MobileVoiceTranscriber.swift");
+  const engine = read("Org2Mobile/MobileParakeetEngine.swift");
+  const settings = read("Org2Mobile/MobileDictationSettings.swift");
+  const quickChat = read("Org2Mobile/MobileQuickChatView.swift");
+  const notice = readFileSync(resolve("third_party/fluidaudio/NOTICE.md"), "utf8");
+
+  // One exact, reviewed FluidAudio release, the same in the project, the lock file, and the notice.
+  const version = /repositoryURL = "https:\/\/github\.com\/FluidInference\/FluidAudio\.git";\s*requirement = \{\s*kind = exactVersion;\s*version = ([\d.]+);/.exec(project)?.[1];
+  assert.ok(version, "The iOS project should pin FluidAudio to an exact version");
+  const pin = resolved.pins.find((entry) => entry.identity === "fluidaudio");
+  assert.equal(pin?.state.version, version, "Package.resolved should lock the pinned FluidAudio version");
+  assert.ok(notice.includes(`FluidAudio v${version}`), "The notice should name the linked FluidAudio version");
+  assert.ok(notice.includes(pin.state.revision), "The notice should name the linked FluidAudio commit");
+  assert.doesNotMatch(project, /FluidVoice|Fluid-oss/, "Only the Apache-2.0 library is linked, never the GPL application");
+  assert.ok(
+    readFileSync(resolve("tools/ios-dictation-probe/Package.swift"), "utf8").includes(`exact: "${version}"`),
+    "The Mac probe should run the FluidAudio version the app links",
+  );
+  assert.match(notice, /CC BY 4\.0/);
+  assert.match(settings, /Parakeet TDT 0\.6B v2 \(CC BY 4\.0\)/, "Settings should attribute the model");
+
+  // The model needs the microphone only; Apple Speech keeps its own permission.
+  assert.match(transcriber, /if !usesOnDeviceModel \{\s*guard await requestSpeechAuthorization\(\) == \.authorized/);
+  assert.match(transcriber, /allowsOnDeviceModel && MobileDictationModelStore\.shared\.usesOnDeviceModel/);
+  assert.match(read("Org2Mobile/AudioApprovalController.swift"), /MobileVoiceTranscriber\(allowsOnDeviceModel: false\)/,
+    "Audio approvals run in the background and stay on Apple Speech");
+  assert.doesNotMatch(read("Org2Mobile/MobileCallTranscriptImport.swift"), /FluidAudio|MobileParakeet/);
+
+  // Downloaded on request, kept out of backups, and removable.
+  assert.match(engine, /static let version: AsrModelVersion = \.v2/);
+  assert.match(engine, /isExcludedFromBackup = true/);
+  assert.match(engine, /func remove\(\) throws/);
+  assert.match(settings, /status == \.installed && isEnabled && sessionFailure == nil/);
+  assert.match(remoteViews, /MobileDictationSettingsSection\(\)/, "Settings should list Dictation");
+
+  // Both composers offer the download once, show the final pass, and let Send wait for it.
+  for (const [name, source] of [["thread", remoteViews], ["new chat", quickChat]]) {
+    assert.match(source, /MobileDictationModelStore\.shared\.shouldOfferDownload \{\s*isOfferingDictationModel = true/,
+      `${name} composer should offer the speech model from the microphone button`);
+    assert.match(source, /\.mobileDictationDownloadOffer\(isPresented: \$isOfferingDictationModel\) \{\s*startDictation\(\)/,
+      `${name} composer should start dictation after either answer`);
+    assert.match(source, /if voiceTranscriber\.isFinalizing \{[\s\S]{0,160}ProgressView\(\)/,
+      `${name} composer should show the final pass`);
+    assert.match(source, /if voiceTranscriber\.isRecording \|\| voiceTranscriber\.isFinalizing \{\s*finishDictationAndSend/,
+      `${name} composer's Send should wait for the final pass`);
+  }
+  console.log("iOS on-device dictation contract tests passed");
+}

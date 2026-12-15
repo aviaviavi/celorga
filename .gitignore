@@ -12,3 +12,4 @@ tree-sitter-org2/src/
 !examples/macos-workspace-demo/.org2/openclaw-chat.json
 **/xcuserdata/
 *.xcuserstate
+tools/ios-dictation-probe/Package.resolved

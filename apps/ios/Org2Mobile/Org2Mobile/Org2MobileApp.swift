@@ -20,6 +20,9 @@ final class Org2MobileAppDelegate: NSObject, UIApplicationDelegate, UNUserNotifi
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
   ) -> Bool {
     UNUserNotificationCenter.current().delegate = self
+    // Creating the store lets it resume an interrupted speech model download
+    // the next time the app is active, and release the model in the background.
+    _ = MobileDictationModelStore.shared
     BGTaskScheduler.shared.register(
       forTaskWithIdentifier: Self.replyRefreshTaskIdentifier,
       using: nil

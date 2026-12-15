@@ -52,6 +52,10 @@
 		0A1001102C20000000000001 /* MobileRemoteViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A1002122C20000000000001 /* MobileRemoteViews.swift */; };
 		0A10011F2C20000000000001 /* MobileQuickChatView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A10021F2C20000000000001 /* MobileQuickChatView.swift */; };
 		0A1001112C20000000000001 /* MobileVoiceTranscriber.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A1002132C20000000000001 /* MobileVoiceTranscriber.swift */; };
+		D1C7A7012C20000000000001 /* MobileDictationSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1C7A7022C20000000000001 /* MobileDictationSession.swift */; };
+		D1C7A7012C20000000000002 /* MobileParakeetEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1C7A7022C20000000000002 /* MobileParakeetEngine.swift */; };
+		D1C7A7012C20000000000003 /* MobileDictationSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1C7A7022C20000000000003 /* MobileDictationSettings.swift */; };
+		D1C7A7032C20000000000001 /* FluidAudio in Frameworks */ = {isa = PBXBuildFile; productRef = D1C7A7042C20000000000001 /* FluidAudio */; };
 		0A1001122C20000000000001 /* MobileCallTranscriptImport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A1002142C20000000000001 /* MobileCallTranscriptImport.swift */; };
 /* End PBXBuildFile section */
 
@@ -111,6 +115,9 @@
 		0A1002122C20000000000001 /* MobileRemoteViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileRemoteViews.swift; sourceTree = "<group>"; };
 		0A10021F2C20000000000001 /* MobileQuickChatView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileQuickChatView.swift; sourceTree = "<group>"; };
 		0A1002132C20000000000001 /* MobileVoiceTranscriber.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileVoiceTranscriber.swift; sourceTree = "<group>"; };
+		D1C7A7022C20000000000001 /* MobileDictationSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileDictationSession.swift; sourceTree = "<group>"; };
+		D1C7A7022C20000000000002 /* MobileParakeetEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileParakeetEngine.swift; sourceTree = "<group>"; };
+		D1C7A7022C20000000000003 /* MobileDictationSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileDictationSettings.swift; sourceTree = "<group>"; };
 		0A1002142C20000000000001 /* MobileCallTranscriptImport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileCallTranscriptImport.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -119,6 +126,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				D1C7A7032C20000000000001 /* FluidAudio in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -179,6 +187,9 @@
 				0A1002122C20000000000001 /* MobileRemoteViews.swift */,
 				0A10021F2C20000000000001 /* MobileQuickChatView.swift */,
 				0A1002132C20000000000001 /* MobileVoiceTranscriber.swift */,
+				D1C7A7022C20000000000001 /* MobileDictationSession.swift */,
+				D1C7A7022C20000000000002 /* MobileParakeetEngine.swift */,
+				D1C7A7022C20000000000003 /* MobileDictationSettings.swift */,
 				0A1002142C20000000000001 /* MobileCallTranscriptImport.swift */,
 				0A1002052C20000000000001 /* CorpusStore.swift */,
 				0A1002062C20000000000001 /* DocumentPicker.swift */,
@@ -217,6 +228,9 @@
 				0A100F012C20000000000001 /* PBXTargetDependency */,
 			);
 			name = Org2Mobile;
+			packageProductDependencies = (
+				D1C7A7042C20000000000001 /* FluidAudio */,
+			);
 			productName = Org2Mobile;
 			productReference = 0A1000012C20000000000001 /* Org2Mobile.app */;
 			productType = "com.apple.product-type.application";
@@ -265,6 +279,9 @@
 			);
 			mainGroup = 0A1004012C20000000000001;
 			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				D1C7A7052C20000000000001 /* XCRemoteSwiftPackageReference "FluidAudio" */,
+			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 0A1004022C20000000000001 /* Products */;
 			projectDirPath = "";
@@ -276,6 +293,25 @@
 			);
 		};
 /* End PBXProject section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		D1C7A7052C20000000000001 /* XCRemoteSwiftPackageReference "FluidAudio" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/FluidInference/FluidAudio.git";
+			requirement = {
+				kind = exactVersion;
+				version = 0.18.7;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		D1C7A7042C20000000000001 /* FluidAudio */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = D1C7A7052C20000000000001 /* XCRemoteSwiftPackageReference "FluidAudio" */;
+			productName = FluidAudio;
+		};
+/* End XCSwiftPackageProductDependency section */
 
 /* Begin PBXResourcesBuildPhase section */
 		0A1009012C20000000000001 /* Resources */ = {
@@ -322,6 +358,9 @@
 				0A1001102C20000000000001 /* MobileRemoteViews.swift in Sources */,
 				0A10011F2C20000000000001 /* MobileQuickChatView.swift in Sources */,
 				0A1001112C20000000000001 /* MobileVoiceTranscriber.swift in Sources */,
+				D1C7A7012C20000000000001 /* MobileDictationSession.swift in Sources */,
+				D1C7A7012C20000000000002 /* MobileParakeetEngine.swift in Sources */,
+				D1C7A7012C20000000000003 /* MobileDictationSettings.swift in Sources */,
 				0A1001122C20000000000001 /* MobileCallTranscriptImport.swift in Sources */,
 				0A1001052C20000000000001 /* CorpusStore.swift in Sources */,
 				0A1001062C20000000000001 /* DocumentPicker.swift in Sources */,

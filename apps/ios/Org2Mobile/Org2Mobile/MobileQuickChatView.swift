@@ -21,6 +21,7 @@ struct MobileQuickChatView: View {
   @State private var isPreparingPhotos = false
   @State private var isStarting = false
   @State private var isFinishingDictation = false
+  @State private var isOfferingDictationModel = false
 
   var body: some View {
     Group {
@@ -61,6 +62,9 @@ struct MobileQuickChatView: View {
     }
     .onChange(of: voiceTranscriber.transcript) { _, transcript in
       draft = MobileRemoteThreadView.appendingDictation(transcript, to: dictationPrefix)
+    }
+    .mobileDictationDownloadOffer(isPresented: $isOfferingDictationModel) {
+      startDictation()
     }
     .alert("Voice Transcription", isPresented: Binding(
       get: { voiceTranscriber.errorMessage != nil },
@@ -214,26 +218,38 @@ struct MobileQuickChatView: View {
         Button {
           if voiceTranscriber.isRecording {
             voiceTranscriber.stop()
+          } else if MobileDictationModelStore.shared.shouldOfferDownload {
+            isOfferingDictationModel = true
           } else {
-            dictationPrefix = draft
-            Task { await voiceTranscriber.start() }
+            startDictation()
           }
         } label: {
-          Image(systemName: voiceTranscriber.isRecording ? "stop.fill" : "mic.fill")
-            .font(.system(size: 14, weight: .semibold))
-            .foregroundStyle(voiceTranscriber.isRecording ? .white : .secondary)
-            .frame(width: 30, height: 30)
-            .background(
-              voiceTranscriber.isRecording ? Color.accentColor : Color.clear,
-              in: Circle()
-            )
+          if voiceTranscriber.isFinalizing {
+            // The on-device model is making its final pass over the recording.
+            ProgressView()
+              .controlSize(.small)
+              .frame(width: 30, height: 30)
+          } else {
+            Image(systemName: voiceTranscriber.isRecording ? "stop.fill" : "mic.fill")
+              .font(.system(size: 14, weight: .semibold))
+              .foregroundStyle(voiceTranscriber.isRecording ? .white : .secondary)
+              .frame(width: 30, height: 30)
+              .background(
+                voiceTranscriber.isRecording ? Color.accentColor : Color.clear,
+                in: Circle()
+              )
+          }
         }
         .buttonStyle(.plain)
-        .disabled(isStarting || isFinishingDictation)
-        .accessibilityLabel(voiceTranscriber.isRecording ? "Stop transcription" : "Transcribe voice")
+        .disabled(isStarting || isFinishingDictation || voiceTranscriber.isFinalizing)
+        .accessibilityLabel(
+          voiceTranscriber.isFinalizing
+            ? "Finishing transcription"
+            : voiceTranscriber.isRecording ? "Stop transcription" : "Transcribe voice"
+        )
 
         Button {
-          if voiceTranscriber.isRecording {
+          if voiceTranscriber.isRecording || voiceTranscriber.isFinalizing {
             finishDictationAndSend()
           } else {
             send()
@@ -432,11 +448,16 @@ struct MobileQuickChatView: View {
   private var canSend: Bool {
     !isStarting && !isFinishingDictation && !isPreparingPhotos
       && remote.isConnected && remote.quickChatDestination != nil
-      && (voiceTranscriber.isRecording || hasContent)
+      && (voiceTranscriber.isRecording || voiceTranscriber.isFinalizing || hasContent)
+  }
+
+  private func startDictation() {
+    dictationPrefix = draft
+    Task { await voiceTranscriber.start() }
   }
 
   private func finishDictationAndSend() {
-    guard voiceTranscriber.isRecording, !isFinishingDictation else { return }
+    guard voiceTranscriber.isRecording || voiceTranscriber.isFinalizing, !isFinishingDictation else { return }
     isFinishingDictation = true
     Task {
       let transcript = await voiceTranscriber.finish()

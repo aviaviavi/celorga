@@ -78,6 +78,7 @@
     "open:macos-app:codex": "node tools/open-macos-app-codex.mjs",
     "screenshots:macos": "node tools/capture-macos-workspace-screenshots.mjs",
     "screenshots:ios": "node tools/capture-ios-mobile-screenshot.mjs",
+    "test:ios-dictation-model": "node test/test-ios-dictation-model.mjs",
     "parse": "node dist/parse.js",
     "print": "node dist/print.js",
     "celorga": "node dist/cli.js",

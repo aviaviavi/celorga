@@ -52,6 +52,9 @@ final class MobileVoiceTranscriber: ObservableObject {
   }
 
   @Published private(set) var isRecording = false
+  /// True after recording stops while the on-device model makes its final
+  /// pass over the whole recording. Apple Speech never sets it.
+  @Published private(set) var isFinalizing = false
   @Published private(set) var transcript = ""
   @Published var errorMessage: String?
 
@@ -68,9 +71,19 @@ final class MobileVoiceTranscriber: ObservableObject {
   /// transcriber actually acquired, never the shared session owned by PTT.
   private var ownsAudioSession = false
   private let audioSession: any MobileVoiceAudioSessionManaging
+  /// Composer dictation uses the downloaded Parakeet model when it is ready.
+  /// Audio approvals pass false: they need only "yes" or "no", and they run
+  /// in the background, where loading a large model is not safe.
+  private let allowsOnDeviceModel: Bool
+  private var dictationSession: MobileDictationSession?
+  private var finalizationTask: Task<String, Never>?
 
-  init(audioSession: any MobileVoiceAudioSessionManaging = MobileVoiceAudioSession()) {
+  init(
+    audioSession: any MobileVoiceAudioSessionManaging = MobileVoiceAudioSession(),
+    allowsOnDeviceModel: Bool = true
+  ) {
     self.audioSession = audioSession
+    self.allowsOnDeviceModel = allowsOnDeviceModel
   }
 
   /// Audio approvals request these while Settings is onscreen, before a background reply.
@@ -93,11 +106,16 @@ final class MobileVoiceTranscriber: ObservableObject {
     guard !isRecording else { return }
     let startID = UUID()
     pendingStartID = startID
-    guard await requestSpeechAuthorization() == .authorized else {
-      guard pendingStartID == startID else { return }
-      pendingStartID = nil
-      errorMessage = "Allow Speech Recognition in Settings to transcribe a message."
-      return
+    // The on-device model needs the microphone only. Apple Speech also needs
+    // Speech Recognition permission and an available recognizer.
+    let usesOnDeviceModel = allowsOnDeviceModel && MobileDictationModelStore.shared.usesOnDeviceModel
+    if !usesOnDeviceModel {
+      guard await requestSpeechAuthorization() == .authorized else {
+        guard pendingStartID == startID else { return }
+        pendingStartID = nil
+        errorMessage = "Allow Speech Recognition in Settings to transcribe a message."
+        return
+      }
     }
     guard await AVAudioApplication.requestRecordPermission() else {
       guard pendingStartID == startID else { return }
@@ -107,9 +125,15 @@ final class MobileVoiceTranscriber: ObservableObject {
     }
     guard pendingStartID == startID else { return }
     pendingStartID = nil
-    guard let recognizer, recognizer.isAvailable else {
-      errorMessage = "Speech recognition is not currently available."
-      return
+    let speechRecognizer: SFSpeechRecognizer?
+    if usesOnDeviceModel {
+      speechRecognizer = nil
+    } else {
+      guard let recognizer, recognizer.isAvailable else {
+        errorMessage = "Speech recognition is not currently available."
+        return
+      }
+      speechRecognizer = recognizer
     }
 
     reset(cancelRecognition: true)
@@ -122,11 +146,25 @@ final class MobileVoiceTranscriber: ObservableObject {
         ownsAudioSession = true
       }
 
-      let request = SFSpeechAudioBufferRecognitionRequest()
-      request.shouldReportPartialResults = true
-      request.taskHint = .dictation
-      recognitionRequest = request
-      let bufferSink = AudioBufferSink(request: request)
+      let recognitionID = UUID()
+      let request: SFSpeechAudioBufferRecognitionRequest?
+      let appendAudio: @Sendable (AVAudioPCMBuffer) -> Void
+      if usesOnDeviceModel {
+        let session = makeDictationSession(id: recognitionID)
+        dictationSession = session
+        MobileDictationModelStore.shared.dictationDidBegin()
+        let audio = session.audio
+        appendAudio = { audio.append($0) }
+        request = nil
+      } else {
+        let speechRequest = SFSpeechAudioBufferRecognitionRequest()
+        speechRequest.shouldReportPartialResults = true
+        speechRequest.taskHint = .dictation
+        recognitionRequest = speechRequest
+        let bufferSink = AudioBufferSink(request: speechRequest)
+        appendAudio = { bufferSink.append($0) }
+        request = speechRequest
+      }
 
       // Recreate the engine for every capture. A stale input graph after an
       // interruption can retain a tap or expose an unavailable hardware
@@ -147,7 +185,7 @@ final class MobileVoiceTranscriber: ObservableObject {
         bufferSize: 1_024,
         format: hardwareFormat
       ) { @Sendable buffer, _ in
-        bufferSink.append(buffer)
+        appendAudio(buffer)
       }
       hasInstalledInputTap = true
 
@@ -158,12 +196,17 @@ final class MobileVoiceTranscriber: ObservableObject {
       // hold the screen awake once microphone capture has actually started.
       idleTimerWasDisabled = UIApplication.shared.isIdleTimerDisabled
       UIApplication.shared.isIdleTimerDisabled = true
-      let recognitionID = UUID()
       self.recognitionID = recognitionID
+
+      guard let speechRecognizer, let request else {
+        // Capture is running. The model loads and previews in the session.
+        dictationSession?.start()
+        return
+      }
 
       // Speech invokes this callback on an arbitrary queue. Mark it Sendable so
       // Swift does not inherit MobileVoiceTranscriber's main-actor isolation.
-      recognitionTask = recognizer.recognitionTask(with: request) { @Sendable [weak self] result, error in
+      recognitionTask = speechRecognizer.recognitionTask(with: request) { @Sendable [weak self] result, error in
         let nextTranscript = result?.bestTranscription.formattedString
         let isFinal = result?.isFinal == true
         let errorText = error?.localizedDescription
@@ -191,13 +234,21 @@ final class MobileVoiceTranscriber: ObservableObject {
     pendingStartID = nil
     guard isRecording else { return }
     stopAudioCapture()
-    recognitionRequest?.endAudio()
     isRecording = false
+    if let dictationSession {
+      beginFinalization(of: dictationSession)
+    } else {
+      recognitionRequest?.endAudio()
+    }
   }
 
   func finish() async -> String {
     let finishingID = recognitionID
     stop()
+    if let finalizationTask {
+      // The on-device model's final pass replaces its previews.
+      return await finalizationTask.value
+    }
     guard let finishingID else { return transcript }
 
     // Give Speech a bounded window to turn the final buffered audio into its
@@ -222,6 +273,59 @@ final class MobileVoiceTranscriber: ObservableObject {
     transcript = ""
   }
 
+  private func makeDictationSession(id: UUID) -> MobileDictationSession {
+    MobileDictationSession(
+      recognizer: MobileParakeetEngine.shared,
+      onPreview: { [weak self] text in
+        guard let self, self.recognitionID == id, self.isRecording else { return }
+        self.transcript = text
+      },
+      onFailure: { [weak self] error in
+        guard let self, self.recognitionID == id else { return }
+        // The model could not load. Stop now, and let the next tap use Apple Speech.
+        MobileDictationModelStore.shared.reportFailure(error)
+        self.reset(cancelRecognition: true)
+        self.errorMessage =
+          "The speech model could not start, so dictation will use Apple Speech. Try again. "
+          + "(\(error.localizedDescription))"
+      }
+    )
+  }
+
+  /// Microphone capture has stopped. Transcribe the complete recording once;
+  /// that text replaces the previews shown while speaking.
+  private func beginFinalization(of session: MobileDictationSession) {
+    guard finalizationTask == nil, let id = recognitionID else { return }
+    isFinalizing = true
+    releaseOwnedAudioSession()
+    finalizationTask = Task { [weak self] in
+      let result = await session.finish()
+      guard let self else { return "" }
+      guard self.recognitionID == id, !Task.isCancelled else { return self.transcript }
+      switch result {
+      case .success(let text):
+        self.transcript = text
+      case .failure(let error):
+        // Keep the last preview; report only when there is nothing to keep.
+        if self.transcript.isEmpty {
+          self.errorMessage = "Transcription stopped: \(error.localizedDescription)"
+        }
+      }
+      self.endDictationSession()
+      self.recognitionID = nil
+      return self.transcript
+    }
+  }
+
+  private func endDictationSession() {
+    guard dictationSession != nil else { return }
+    dictationSession?.cancel()
+    dictationSession = nil
+    finalizationTask = nil
+    isFinalizing = false
+    MobileDictationModelStore.shared.dictationDidEnd()
+  }
+
   private func finishRecognition(id: UUID, errorText: String?) {
     guard recognitionID == id else { return }
     stopAudioCapture()
@@ -238,6 +342,8 @@ final class MobileVoiceTranscriber: ObservableObject {
   private func reset(cancelRecognition: Bool) {
     recognitionID = nil
     stopAudioCapture()
+    finalizationTask?.cancel()
+    endDictationSession()
     if cancelRecognition {
       recognitionTask?.cancel()
     } else {
