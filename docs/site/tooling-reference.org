@@ -1290,7 +1290,10 @@ Lint is the first compiler-style health pass for artifact metadata and corpus st
 
 #+begin_src sh
 celorga lint --dir ~/notes --recursive
+celorga lint daily/2026-12-14.org --format json
 #+end_src
+
+A positional path lints just that file, or a directory the same way as =--dir=. A path that doesn't exist or an unknown option is an error, so a typo can't widen the scan to the whole corpus.
 
 Current checks include:
 

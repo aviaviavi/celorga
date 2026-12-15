@@ -9379,6 +9379,27 @@ async function main(): Promise<void> {
     } else if (arg === "--verbose" || arg === "--verbose-errors") {
       verboseErrors = true;
       i++;
+    } else if (command === "lint") {
+      // `celorga lint PATH` used to ignore PATH and lint the whole corpus.
+      // Treat a positional file or directory as the target, and reject
+      // anything else instead of silently widening the scan.
+      if (arg.startsWith("-")) {
+        console.error(`Error: unknown lint option ${arg}. Run 'celorga lint --help' for usage.`);
+        process.exit(2);
+      }
+      let stat: fs.Stats | null = null;
+      try {
+        stat = fs.statSync(arg);
+      } catch {
+        stat = null;
+      }
+      if (!stat) {
+        console.error(`Error: lint path not found: ${arg}`);
+        process.exit(2);
+      }
+      if (stat.isDirectory()) dir = arg;
+      else files.push(arg);
+      i++;
     } else {
       i++;
     }
@@ -10027,7 +10048,11 @@ Checks:
     text = `celorga lint
 
 Usage:
-  celorga lint [--dir DIR] [--recursive] [--include-archives] [--file FILE|--files FILE ...] [--format text|json]
+  celorga lint [PATH ...] [--dir DIR] [--recursive] [--include-archives] [--file FILE|--files FILE ...] [--format text|json]
+
+Arguments:
+  PATH              A file to lint, or a directory (same as --dir). Unknown
+                    options and missing paths are errors.
 
 Flags:
   --dir DIR         Root directory to scan
