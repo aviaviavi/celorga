@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
+import { pathToFileURL } from 'node:url';
 
 function readStdin() {
   return fs.readFileSync(0, 'utf8');
@@ -69,7 +70,7 @@ export function formatOrg2QueryContext(payload, options = {}) {
   return `${lines.join('\n').trimEnd()}\n`;
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const input = readStdin();
   let payload;
   try {
