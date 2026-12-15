@@ -1402,7 +1402,7 @@ celorga publish bucket access set --endpoint ... --public-base-url https://docs.
 <p>Google Drive publishing uses one authorization and four formats:</p>
 <ul>
 <li><p><code>google-docs</code> renders deterministic DOCX and imports an editable Google Doc.</p></li>
-<li><p><code>google-slides</code> renders deterministic ODP from the selected slide headings and imports an editable Google Slides deck.</p></li>
+<li><p><code>google-slides</code> renders deterministic ODP from the selected slide headings and imports an editable Google Slides deck. Each slide's text goes in its body text box; tables and images get their own frames below it, with table columns sized to their longest cell and images kept at their aspect ratio. Quote blocks keep their emphasis, and <code>#+SUBTITLE:</code> appears on the title page. Beamer-only content such as <code>#+begin_export beamer</code> blocks, themes, and side-by-side columns is not carried over; for a templated deck, upload a PowerPoint file with <code>--pptx-file</code>.</p></li>
 <li><p><code>google-sheets</code> renders deterministic ODS with one sheet per Org table and imports an editable Google Sheets workbook. A selection with no table fails before upload.</p></li>
 <li><p><code>google-drive-pdf</code> uploads a disclosure-safe fixed-layout PDF as an ordinary Drive file. The Mac publish sheet renders that PDF from the sealed HTML projection; direct CLI callers supply it with <code>--pdf-file FILE.pdf</code>.</p></li>
 </ul>
