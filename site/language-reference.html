@@ -611,11 +611,13 @@ FROM fetches
 <h1 id="presentations">Presentations</h1>
 <p>Celorga can compile an Org-shaped outline into a backend-neutral presentation model and render that model as Beamer LaTeX or PDF:</p>
 <pre class="org2-src language-sh" style="padding: 0.9rem 1rem; border: 1px solid rgba(127,127,127,0.28); border-radius: 0.6rem; background: rgba(127,127,127,0.11); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace; font-size: 0.92rem; line-height: 1.28;"><code class="language-sh">celorga export beamer --file talk.org
+celorga export beamer --file talk.org --out -
 celorga export beamer --file talk.org --out talk.tex --apply
 celorga export beamer --file talk.org --out talk.pdf --pdf --apply</code></pre>
-<p>Export previews by default. <code>--pdf</code> invokes <code>pdflatex</code> twice; use <code>--latex-engine COMMAND</code> to select another installed LaTeX engine.</p>
+<p>Export previews by default: the preview lists each section and slide with its source line and prints warnings, and <code>--out -</code> prints the generated TeX instead of writing a file. <code>--pdf</code> invokes <code>pdflatex</code> twice; use <code>--latex-engine COMMAND</code> to select another installed LaTeX engine.</p>
 <p>For pdfLaTeX compatibility, common Unicode arrows, comparison operators, checkmarks, bullets, dashes, and related symbols are translated to equivalent LaTeX commands in prose, headings, metadata, and literal/source blocks. This includes symbols such as <code>→</code>, <code>↘</code>, <code>≥</code>, and <code>✓</code> that pdfLaTeX's default UTF-8 layer does not define directly.</p>
 <p>The frame level defaults to 2 and follows the familiar Org convention in <code>#+OPTIONS: H:2</code>: level-one headlines become sections and level-two headlines become slides. <code>#+CELORGA_SLIDE_LEVEL:</code>, <code>#+SLIDE_LEVEL:</code>, and legacy <code>#+BEAMER_FRAME_LEVEL:</code> can set the level explicitly. <code>toc:t</code> adds an outline frame.</p>
+<p>Headlines tagged <code>:noexport:</code> and <code>COMMENT</code> headlines are left out with their subtrees. <code>#+EXCLUDE_TAGS:</code> replaces the default <code>noexport</code> tag list. Text written directly under a section headline has no slide to go on, so export reports a <code>section-body-dropped</code> warning for it, and an <code>empty-section</code> warning for a section with no slides.</p>
 <p>A minimal talk is ordinary Org-shaped text:</p>
 <pre class="org2-src language-org" style="padding: 0.9rem 1rem; border: 1px solid rgba(127,127,127,0.28); border-radius: 0.6rem; background: rgba(127,127,127,0.11); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace; font-size: 0.92rem; line-height: 1.28;"><code class="language-org">#+TITLE: Shipping a local-first compiler
 #+AUTHOR: Example Speaker
@@ -633,7 +635,7 @@ celorga export beamer --file talk.org --out talk.pdf --pdf --apply</code></pre>
 The compiler parses once and renders each target from the same structure.</code></pre>
 <p>Document metadata and Beamer compatibility keywords include:</p>
 <ul>
-<li><p><code>#+TITLE:</code>, <code>#+AUTHOR:</code>, <code>#+DATE:</code></p></li>
+<li><p><code>#+TITLE:</code>, <code>#+SUBTITLE:</code>, <code>#+AUTHOR:</code>, <code>#+DATE:</code></p></li>
 <li><p><code>#+LATEX_CLASS_OPTIONS:</code></p></li>
 <li><p><code>#+BEAMER_THEME:</code>, <code>#+BEAMER_COLOR_THEME:</code>, <code>#+BEAMER_FONT_THEME:</code></p></li>
 <li><p><code>#+BEAMER_INNER_THEME:</code>, <code>#+BEAMER_OUTER_THEME:</code></p></li>
@@ -651,7 +653,7 @@ The compiler parses once and renders each target from the same structure.</code>
 <tr><td><code>SLIDE_ROLE: note</code></td><td><code>BEAMER_ENV: note</code></td><td>speaker note content</td></tr>
 </tbody>
 </table>
-<p>The <code>:B_note:</code> tag is also accepted for legacy notes. Source blocks make their frame <code>fragile</code>. Lists, nested blocks, quotes, tables, links, inline emphasis, images, and <code>#+ATTR_LATEX</code> image sizing render through the shared syntax tree. A <code>#+RESULTS:</code> image immediately following a source block is omitted from Beamer output, matching Org's default code-export behavior.</p>
+<p>The <code>:B_note:</code> tag is also accepted for legacy notes. Source blocks make their frame <code>fragile</code>. Lists, nested blocks, quotes, tables, links, inline emphasis, images, and <code>#+ATTR_LATEX</code> image sizing render through the shared syntax tree. A table whose cells are too wide for a slide becomes a full-width <code>tabularx</code>: short columns keep their natural width and long ones wrap. <code>#+ATTR_LATEX: :align SPEC</code> sets the column spec yourself, for example <code>:align lp{6cm}l</code>. A <code>#+RESULTS:</code> image immediately following a source block is omitted from Beamer output, matching Org's default code-export behavior.</p>
 <p>Backend-specific escape hatches remain explicit and reviewable:</p>
 <pre class="org2-src language-org" style="padding: 0.9rem 1rem; border: 1px solid rgba(127,127,127,0.28); border-radius: 0.6rem; background: rgba(127,127,127,0.11); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace; font-size: 0.92rem; line-height: 1.28;"><code class="language-org">#+LATEX: \pause
 

@@ -1158,7 +1158,9 @@ celorga eval fixture RUN_ID --output test/fixtures/weekly-review.run.json --dir 
 <section class="org2-headline level-1">
 <h1 id="corpus-lint">Corpus lint</h1>
 <p>Lint is the first compiler-style health pass for artifact metadata and corpus structure. It belongs to the broader <a href="maintenance-workflows.html">maintenance and health workflow</a> alongside formatter checks, graph queries, publish previews, and ID/index repair passes.</p>
-<pre class="org2-src language-sh" style="padding: 0.9rem 1rem; border: 1px solid rgba(127,127,127,0.28); border-radius: 0.6rem; background: rgba(127,127,127,0.11); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace; font-size: 0.92rem; line-height: 1.28;"><code class="language-sh">celorga lint --dir ~/notes --recursive</code></pre>
+<pre class="org2-src language-sh" style="padding: 0.9rem 1rem; border: 1px solid rgba(127,127,127,0.28); border-radius: 0.6rem; background: rgba(127,127,127,0.11); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace; font-size: 0.92rem; line-height: 1.28;"><code class="language-sh">celorga lint --dir ~/notes --recursive
+celorga lint daily/2026-12-14.org --format json</code></pre>
+<p>A positional path lints just that file, or a directory the same way as <code>--dir</code>. A path that doesn't exist or an unknown option is an error, so a typo can't widen the scan to the whole corpus.</p>
 <p>Current checks include:</p>
 <ul>
 <li><p>invalid or missing <code>CELORGA_ARTIFACT_ROLE</code> on generated outputs</p></li>
