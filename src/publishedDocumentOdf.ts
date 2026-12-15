@@ -13,6 +13,7 @@ import {
   type PresentationElement,
   type PresentationSlide,
 } from "./presentation.js";
+import { parseOrgToCanonicalAst } from "./parser.js";
 import { storedZipArchive } from "./zipArchive.js";
 
 export const ODP_MEDIA_TYPE = "application/vnd.oasis.opendocument.presentation" as const;
@@ -32,9 +33,18 @@ type OdfImage = {
   data: Buffer;
 };
 
+// Tables and images can't live inside a slide's text box: LibreOffice
+// Impress and Google Slides drop them there. They are collected while the
+// slide's text renders and placed in their own frames below the text.
+type OdfSlideObject =
+  | { kind: "table"; node: TableNode }
+  | { kind: "image"; image: OdfImage };
+
 type OdfPresentationContext = {
   images: OdfImage[];
   imagesByHash: Map<string, OdfImage>;
+  slideObjects: OdfSlideObject[];
+  automaticStyles: string[];
 };
 
 type SpreadsheetTable = {
@@ -162,20 +172,90 @@ function renderPresentationList(node: ListNode, context: OdfPresentationContext)
   return `<text:list text:style-name="${style}">${node.items.map((item) => renderPresentationListItem(item, context)).join("")}</text:list>`;
 }
 
-function renderPresentationTable(node: TableNode): string {
+const SLIDE_BODY = { x: 1.2, y: 2.35, width: 25.6, height: 12.2 } as const;
+
+// Column widths follow each column's longest cell, so a long text column
+// gets the room it needs and short ones stay narrow.
+function renderPresentationTable(node: TableNode, context: OdfPresentationContext, width: number): string {
   const rows = node.rows.filter((row) => row.type === "TableRow");
   if (!rows.length) return "";
   const columnCount = Math.max(1, ...rows.map((row) => row.cells.length));
-  const columns = Array.from({ length: columnCount }, () => "<table:table-column/>").join("");
-  const body = rows.map((row) => {
+  const lengths = Array.from({ length: columnCount }, (_, index) =>
+    Math.min(60, Math.max(4, ...rows.map((row) => (row.cells[index] || "").trim().length))),
+  );
+  const total = lengths.reduce((sum, length) => sum + length, 0);
+  const tableIndex = context.automaticStyles.length;
+  const columns = lengths.map((length, index) => {
+    const name = `SlideTable${tableIndex}Col${index + 1}`;
+    context.automaticStyles.push(
+      `<style:style style:name="${name}" style:family="table-column"><style:table-column-properties style:column-width="${((length / total) * width).toFixed(2)}cm"/></style:style>`,
+    );
+    return `<table:table-column table:style-name="${name}"/>`;
+  }).join("");
+  const header = node.rows.length > 1 && node.rows[0]?.type === "TableRow" && node.rows[1]?.type === "TableHline";
+  const body = rows.map((row, rowIndex) => {
     const cells = Array.from({ length: columnCount }, (_, index) => {
       const contents = row.contents?.[index];
       const value = contents ? renderInlines(contents) : xml(row.cells[index] || "");
-      return `<table:table-cell office:value-type="string"><text:p text:style-name="TableText">${value}</text:p></table:table-cell>`;
+      const style = header && rowIndex === 0 ? "TableHeaderText" : "TableText";
+      return `<table:table-cell table:style-name="SlideTableCell" office:value-type="string"><text:p text:style-name="${style}">${value}</text:p></table:table-cell>`;
     }).join("");
     return `<table:table-row>${cells}</table:table-row>`;
   }).join("");
-  return `<table:table table:name="SlideTable">${columns}${body}</table:table>`;
+  return `<table:table table:name="SlideTable${tableIndex}">${columns}${body}</table:table>`;
+}
+
+/** Pixel size from a PNG, GIF or JPEG header, for keeping an image's aspect ratio. */
+function imagePixelSize(image: OdfImage): { width: number; height: number } | null {
+  const data = image.data;
+  if (image.mediaType === "image/png" && data.length >= 24) {
+    return { width: data.readUInt32BE(16), height: data.readUInt32BE(20) };
+  }
+  if (image.mediaType === "image/gif" && data.length >= 10) {
+    return { width: data.readUInt16LE(6), height: data.readUInt16LE(8) };
+  }
+  if (image.mediaType === "image/jpeg") {
+    let offset = 2;
+    while (offset + 9 < data.length && data[offset] === 0xff) {
+      const marker = data[offset + 1]!;
+      const length = data.readUInt16BE(offset + 2);
+      if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+        return { width: data.readUInt16BE(offset + 7), height: data.readUInt16BE(offset + 5) };
+      }
+      offset += 2 + length;
+    }
+  }
+  return null;
+}
+
+function slideObjectFrames(objects: OdfSlideObject[], top: number, context: OdfPresentationContext, index: number): string {
+  if (!objects.length) return "";
+  const gap = 0.3;
+  const available = SLIDE_BODY.y + SLIDE_BODY.height - top - gap * (objects.length - 1);
+  const weights = objects.map((object) =>
+    object.kind === "table" ? Math.max(2, object.node.rows.filter((row) => row.type === "TableRow").length) : 6,
+  );
+  const weightTotal = weights.reduce((sum, weight) => sum + weight, 0);
+  let y = top;
+  return objects.map((object, objectIndex) => {
+    const height = Math.max(1, (weights[objectIndex]! / weightTotal) * available);
+    const frameY = y;
+    y += height + gap;
+    if (object.kind === "table") {
+      const table = renderPresentationTable(object.node, context, SLIDE_BODY.width);
+      return `<draw:frame draw:style-name="BodyFrame" draw:name="Table ${index}.${objectIndex + 1}" svg:x="${SLIDE_BODY.x}cm" svg:y="${frameY.toFixed(2)}cm" svg:width="${SLIDE_BODY.width}cm" svg:height="${height.toFixed(2)}cm">${table}</draw:frame>`;
+    }
+    const size = imagePixelSize(object.image);
+    let width: number = SLIDE_BODY.width;
+    let frameHeight = height;
+    if (size && size.width > 0 && size.height > 0) {
+      const aspect = size.width / size.height;
+      width = Math.min(SLIDE_BODY.width, height * aspect);
+      frameHeight = width / aspect;
+    }
+    const x = SLIDE_BODY.x + (SLIDE_BODY.width - width) / 2;
+    return `<draw:frame draw:style-name="Image" draw:name="${xml(object.image.name)}" svg:x="${x.toFixed(2)}cm" svg:y="${frameY.toFixed(2)}cm" svg:width="${width.toFixed(2)}cm" svg:height="${frameHeight.toFixed(2)}cm"><draw:image xlink:href="${xml(object.image.name)}" xlink:type="simple" xlink:show="embed" xlink:actuate="onLoad"/></draw:frame>`;
+  }).join("");
 }
 
 function renderPresentationNode(node: Node, context: OdfPresentationContext): string {
@@ -185,16 +265,25 @@ function renderPresentationNode(node: Node, context: OdfPresentationContext): st
       if (imageLink) {
         const image = addImage(context, imageLink.targetRaw);
         if (image) {
-          return `<draw:frame draw:style-name="Image" draw:name="${xml(image.name)}" text:anchor-type="paragraph" svg:width="18cm" svg:height="8.5cm"><draw:image xlink:href="${xml(image.name)}" xlink:type="simple" xlink:show="embed" xlink:actuate="onLoad"/></draw:frame>`;
+          context.slideObjects.push({ kind: "image", image });
+          return "";
         }
       }
       return `<text:p text:style-name="Body">${renderInlines(node.children)}</text:p>`;
     }
     case "List": return renderPresentationList(node, context);
     case "ListItem": return renderPresentationListItem(node, context);
-    case "Table": return renderPresentationTable(node);
+    case "Table":
+      context.slideObjects.push({ kind: "table", node });
+      return "";
     case "SrcBlock": return literalLines(node.bodyRaw);
-    case "Block": return literalLines(node.bodyRaw);
+    case "Block":
+      // Quote and center blocks hold Org text; render their markup instead
+      // of showing literal *bold* markers.
+      if (node.kind === "quote" || node.kind === "center") {
+        return renderPresentationNodes(parseOrgToCanonicalAst(node.bodyRaw).children, context);
+      }
+      return literalLines(node.bodyRaw);
     case "FixedWidth": return literalLines(node.lines.map((line) => line.valueRaw).join("\n"));
     case "LatexEnvironment": return literalLines([node.beginRaw, node.bodyRaw, node.endRaw].filter(Boolean).join("\n"));
     case "FootnoteDefinition": return `<text:p text:style-name="Body">[${xml(node.labelRaw)}] ${renderInlines(node.children)}</text:p>`;
@@ -225,17 +314,35 @@ function slidePage(
   context: OdfPresentationContext,
 ): string {
   const title = renderInlines(slide.title);
+  context.slideObjects = [];
   const body = renderPresentationElements(slide.elements, context);
-  return `<draw:page draw:name="page${index}" draw:style-name="DrawingPage" draw:master-page-name="Default"><draw:frame draw:style-name="TitleFrame" draw:name="Title ${index}" presentation:class="title" svg:x="1cm" svg:y="0.6cm" svg:width="26cm" svg:height="1.5cm"><draw:text-box><text:p text:style-name="SlideTitle">${title}</text:p></draw:text-box></draw:frame><draw:frame draw:style-name="BodyFrame" draw:name="Body ${index}" presentation:class="outline" svg:x="1.2cm" svg:y="2.35cm" svg:width="25.6cm" svg:height="12.2cm"><draw:text-box>${body || '<text:p text:style-name="Body"/>'}</draw:text-box></draw:frame></draw:page>`;
+  const objects = context.slideObjects;
+  context.slideObjects = [];
+  const paragraphCount = (body.match(/<text:p\b/g) || []).length;
+  const hasText = paragraphCount > 0 && body.replace(/<[^>]+>/g, "").trim().length > 0;
+  // With tables or images, the text takes the lines it needs at the top
+  // and the objects share the rest of the slide.
+  const textHeight = !objects.length
+    ? SLIDE_BODY.height
+    : hasText
+      ? Math.min(SLIDE_BODY.height * 0.45, Math.max(1.2, paragraphCount * 0.95 + 0.3))
+      : 0;
+  const textFrame = hasText || !objects.length
+    ? `<draw:frame draw:style-name="BodyFrame" draw:name="Body ${index}" presentation:class="outline" svg:x="${SLIDE_BODY.x}cm" svg:y="${SLIDE_BODY.y}cm" svg:width="${SLIDE_BODY.width}cm" svg:height="${textHeight.toFixed(2)}cm"><draw:text-box>${body || '<text:p text:style-name="Body"/>'}</draw:text-box></draw:frame>`
+    : "";
+  const objectTop = SLIDE_BODY.y + (textFrame && objects.length ? textHeight + 0.3 : 0);
+  const objectFrames = slideObjectFrames(objects, objectTop, context, index);
+  return `<draw:page draw:name="page${index}" draw:style-name="DrawingPage" draw:master-page-name="Default"><draw:frame draw:style-name="TitleFrame" draw:name="Title ${index}" presentation:class="title" svg:x="1cm" svg:y="0.6cm" svg:width="26cm" svg:height="1.5cm"><draw:text-box><text:p text:style-name="SlideTitle">${title}</text:p></draw:text-box></draw:frame>${textFrame}${objectFrames}</draw:page>`;
 }
 
-function titlePage(title: string, author?: string, date?: string): string {
-  const subtitle = [author, date].filter(Boolean).map((value) => xml(value || "")).join(" · ");
+function titlePage(title: string, author?: string, date?: string, deckSubtitle?: string): string {
+  const byline = [author, date].filter(Boolean).map((value) => xml(value || "")).join(" · ");
+  const subtitle = [deckSubtitle ? xml(deckSubtitle) : "", byline].filter(Boolean).join("<text:line-break/>");
   return `<draw:page draw:name="title-page" draw:style-name="DrawingPage" draw:master-page-name="Default"><draw:frame draw:style-name="TitleFrame" draw:name="Presentation title" presentation:class="title" svg:x="1.5cm" svg:y="4.6cm" svg:width="25cm" svg:height="3cm"><draw:text-box><text:p text:style-name="DeckTitle">${xml(title)}</text:p></draw:text-box></draw:frame>${subtitle ? `<draw:frame draw:style-name="BodyFrame" draw:name="Presentation subtitle" presentation:class="subtitle" svg:x="2cm" svg:y="8.2cm" svg:width="24cm" svg:height="1.5cm"><draw:text-box><text:p text:style-name="DeckSubtitle">${subtitle}</text:p></draw:text-box></draw:frame>` : ""}</draw:page>`;
 }
 
 function commonStylesXml(): string {
-  return `<office:styles><style:default-style style:family="paragraph"><style:paragraph-properties fo:margin-top="0cm" fo:margin-bottom="0.16cm"/><style:text-properties style:font-name="Aptos" fo:font-family="sans-serif" fo:font-size="18pt"/></style:default-style><style:style style:name="Body" style:family="paragraph"><style:text-properties fo:font-size="18pt"/></style:style><style:style style:name="TableText" style:family="paragraph"><style:text-properties fo:font-size="11pt"/></style:style><style:style style:name="CodeParagraph" style:family="paragraph"><style:text-properties style:font-name="Menlo" fo:font-family="monospace" fo:font-size="11pt"/></style:style><style:style style:name="GroupTitle" style:family="paragraph"><style:text-properties fo:font-size="18pt" fo:font-weight="bold"/></style:style><style:style style:name="SlideTitle" style:family="paragraph"><style:text-properties fo:font-size="28pt" fo:font-weight="bold"/></style:style><style:style style:name="DeckTitle" style:family="paragraph"><style:paragraph-properties fo:text-align="center"/><style:text-properties fo:font-size="34pt" fo:font-weight="bold"/></style:style><style:style style:name="DeckSubtitle" style:family="paragraph"><style:paragraph-properties fo:text-align="center"/><style:text-properties fo:font-size="18pt"/></style:style><style:style style:name="Bold" style:family="text"><style:text-properties fo:font-weight="bold"/></style:style><style:style style:name="Italic" style:family="text"><style:text-properties fo:font-style="italic"/></style:style><style:style style:name="Underline" style:family="text"><style:text-properties style:text-underline-style="solid"/></style:style><style:style style:name="Strike" style:family="text"><style:text-properties style:text-line-through-style="solid"/></style:style><style:style style:name="Code" style:family="text"><style:text-properties style:font-name="Menlo" fo:font-family="monospace"/></style:style><style:style style:name="Subscript" style:family="text"><style:text-properties style:text-position="sub 58%"/></style:style><style:style style:name="Superscript" style:family="text"><style:text-properties style:text-position="super 58%"/></style:style><text:list-style style:name="BulletList"><text:list-level-style-bullet text:level="1" text:bullet-char="•"><style:list-level-properties text:space-before="0.8cm" text:min-label-width="0.5cm"/></text:list-level-style-bullet></text:list-style><text:list-style style:name="NumberList"><text:list-level-style-number text:level="1" style:num-format="1"><style:list-level-properties text:space-before="0.8cm" text:min-label-width="0.7cm"/></text:list-level-style-number></text:list-style></office:styles>`;
+  return `<office:styles><style:default-style style:family="paragraph"><style:paragraph-properties fo:margin-top="0cm" fo:margin-bottom="0.16cm"/><style:text-properties style:font-name="Aptos" fo:font-family="sans-serif" fo:font-size="18pt"/></style:default-style><style:style style:name="Body" style:family="paragraph"><style:text-properties fo:font-size="18pt"/></style:style><style:style style:name="TableText" style:family="paragraph"><style:text-properties fo:font-size="11pt"/></style:style><style:style style:name="TableHeaderText" style:family="paragraph"><style:text-properties fo:font-size="11pt" fo:font-weight="bold"/></style:style><style:style style:name="CodeParagraph" style:family="paragraph"><style:text-properties style:font-name="Menlo" fo:font-family="monospace" fo:font-size="11pt"/></style:style><style:style style:name="GroupTitle" style:family="paragraph"><style:text-properties fo:font-size="18pt" fo:font-weight="bold"/></style:style><style:style style:name="SlideTitle" style:family="paragraph"><style:text-properties fo:font-size="28pt" fo:font-weight="bold"/></style:style><style:style style:name="DeckTitle" style:family="paragraph"><style:paragraph-properties fo:text-align="center"/><style:text-properties fo:font-size="34pt" fo:font-weight="bold"/></style:style><style:style style:name="DeckSubtitle" style:family="paragraph"><style:paragraph-properties fo:text-align="center"/><style:text-properties fo:font-size="18pt"/></style:style><style:style style:name="Bold" style:family="text"><style:text-properties fo:font-weight="bold"/></style:style><style:style style:name="Italic" style:family="text"><style:text-properties fo:font-style="italic"/></style:style><style:style style:name="Underline" style:family="text"><style:text-properties style:text-underline-style="solid"/></style:style><style:style style:name="Strike" style:family="text"><style:text-properties style:text-line-through-style="solid"/></style:style><style:style style:name="Code" style:family="text"><style:text-properties style:font-name="Menlo" fo:font-family="monospace"/></style:style><style:style style:name="Subscript" style:family="text"><style:text-properties style:text-position="sub 58%"/></style:style><style:style style:name="Superscript" style:family="text"><style:text-properties style:text-position="super 58%"/></style:style><text:list-style style:name="BulletList"><text:list-level-style-bullet text:level="1" text:bullet-char="•"><style:list-level-properties text:space-before="0.8cm" text:min-label-width="0.5cm"/></text:list-level-style-bullet></text:list-style><text:list-style style:name="NumberList"><text:list-level-style-number text:level="1" style:num-format="1"><style:list-level-properties text:space-before="0.8cm" text:min-label-width="0.7cm"/></text:list-level-style-number></text:list-style></office:styles>`;
 }
 
 function odpStylesXml(): string {
@@ -266,14 +373,14 @@ export function renderPublishedDocumentToOdp(
   const slides = presentation.sections.flatMap((section) => section.slides);
   if (!slides.length) throw new Error("Presentation publishing requires at least one slide heading");
 
-  const context: OdfPresentationContext = { images: [], imagesByHash: new Map() };
+  const context: OdfPresentationContext = { images: [], imagesByHash: new Map(), slideObjects: [], automaticStyles: [] };
   const pages = [
     ...(options.includeTitle === false
       ? []
-      : [titlePage(title, presentation.metadata.author, presentation.metadata.date)]),
+      : [titlePage(title, presentation.metadata.author, presentation.metadata.date, presentation.metadata.subtitle)]),
     ...slides.map((slide, index) => slidePage(slide, index + 1, context)),
   ].join("");
-  const content = `<?xml version="1.0" encoding="UTF-8"?><office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:presentation="urn:oasis:names:tc:opendocument:xmlns:presentation:1.0" xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0" office:version="1.3"><office:scripts/><office:font-face-decls/><office:automatic-styles><style:style style:name="DrawingPage" style:family="drawing-page"><style:drawing-page-properties presentation:background-visible="true" presentation:background-objects-visible="true"/></style:style><style:style style:name="TitleFrame" style:family="graphic"><style:graphic-properties draw:stroke="none" draw:fill="none"/></style:style><style:style style:name="BodyFrame" style:family="graphic"><style:graphic-properties draw:stroke="none" draw:fill="none" fo:padding="0.15cm"/></style:style><style:style style:name="Image" style:family="graphic"><style:graphic-properties draw:stroke="none" draw:fill="none"/></style:style></office:automatic-styles><office:body><office:presentation>${pages}</office:presentation></office:body></office:document-content>`;
+  const content = `<?xml version="1.0" encoding="UTF-8"?><office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:presentation="urn:oasis:names:tc:opendocument:xmlns:presentation:1.0" xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0" office:version="1.3"><office:scripts/><office:font-face-decls/><office:automatic-styles><style:style style:name="DrawingPage" style:family="drawing-page"><style:drawing-page-properties presentation:background-visible="true" presentation:background-objects-visible="true"/></style:style><style:style style:name="TitleFrame" style:family="graphic"><style:graphic-properties draw:stroke="none" draw:fill="none"/></style:style><style:style style:name="BodyFrame" style:family="graphic"><style:graphic-properties draw:stroke="none" draw:fill="none" fo:padding="0.15cm"/></style:style><style:style style:name="Image" style:family="graphic"><style:graphic-properties draw:stroke="none" draw:fill="none"/></style:style><style:style style:name="SlideTableCell" style:family="table-cell"><style:table-cell-properties fo:padding="0.1cm" fo:border="0.002cm solid #c9d1d9"/></style:style>${context.automaticStyles.join("")}</office:automatic-styles><office:body><office:presentation>${pages}</office:presentation></office:body></office:document-content>`;
   const entries = [
     { name: "mimetype", data: Buffer.from(ODP_MEDIA_TYPE) },
     { name: "content.xml", data: Buffer.from(content) },
