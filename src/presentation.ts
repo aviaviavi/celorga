@@ -13,7 +13,7 @@ import type {
   SrcBlockNode,
   TableNode,
 } from "./ast.js";
-import { parseInlinesFromText, parseOrgToCanonicalAst } from "./parser.js";
+import { isInlineDollarMath, parseInlinesFromText, parseOrgToCanonicalAst } from "./parser.js";
 import { parseOrgColorBindingTarget } from "./colorBinding.js";
 import { withNameAliases } from "./brandNames.js";
 
@@ -562,21 +562,23 @@ function escapeLatexText(value: string): string {
 }
 
 function renderText(value: string): string {
-  const mathPattern = /(\$[^$\n]+\$|\\\([^]*?\\\)|\\\[[^]*?\\\])/g;
-  return value
-    .split(mathPattern)
-    .map((part) => {
-      if (!part) return "";
-      if (
-        (part.startsWith("$") && part.endsWith("$")) ||
-        (part.startsWith("\\(") && part.endsWith("\\)")) ||
-        (part.startsWith("\\[") && part.endsWith("\\]"))
-      ) {
-        return replaceLatexUnicode(part);
-      }
-      return escapeLatexText(part);
-    })
-    .join("");
+  // Pass math through, but only $...$ spans that meet Org's border rules, so
+  // prose such as "$38,000 to $25,000" keeps its dollar signs.
+  const mathPattern = /\$[^$\n]+\$|\\\([^]*?\\\)|\\\[[^]*?\\\]/g;
+  let rendered = "";
+  let last = 0;
+  let match: RegExpExecArray | null;
+  while ((match = mathPattern.exec(value))) {
+    const part = match[0];
+    const end = match.index + part.length;
+    if (part.startsWith("$") && !isInlineDollarMath(value, match.index, part.slice(1, -1), end)) {
+      mathPattern.lastIndex = match.index + 1;
+      continue;
+    }
+    rendered += escapeLatexText(value.slice(last, match.index)) + replaceLatexUnicode(part);
+    last = end;
+  }
+  return rendered + escapeLatexText(value.slice(last));
 }
 
 function escapeLatexUrl(value: string): string {

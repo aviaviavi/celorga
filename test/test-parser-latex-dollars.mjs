@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { renderOrgDocumentToAppHtml } from "../dist/export.js";
 import { parseOrgToCanonicalAst } from "../dist/parser.js";
 import { printCanonicalAstToOrg } from "../dist/printer.js";
+import { renderPresentationToBeamer } from "../dist/presentation.js";
 
 function latexFragments(node, out = []) {
   if (!node || typeof node !== "object") return out;
@@ -37,5 +38,14 @@ assert.deepEqual(fragmentsIn("Ends with $a,$ here.\n"), []);
 assert.deepEqual(fragmentsIn("Area is $\\pi r^2$, roughly.\n"), ["$\\pi r^2$"]);
 assert.deepEqual(fragmentsIn("Let $x$ be fixed.\n"), ["$x$"]);
 assert.deepEqual(fragmentsIn("Display $$a+b$$ math.\n"), ["$$a+b$$"]);
+
+// Beamer keeps prose dollar signs, including inside emphasis, and still
+// passes real math through.
+const beamer = renderPresentationToBeamer(parseOrgToCanonicalAst(
+  "* S\n** Pricing\nFrom $38,000 to $25,000, *now $5 or $10*, area $\\pi r^2$.\n",
+)).tex;
+assert.ok(beamer.includes("From \\$38,000 to \\$25,000"), beamer);
+assert.ok(beamer.includes("\\textbf{now \\$5 or \\$10}"), beamer);
+assert.ok(beamer.includes("area $\\pi r^2$."), beamer);
 
 console.log("parser latex dollar tests: ok");

@@ -432,7 +432,7 @@ function parseEntityAt(value: string, startIndex: number): ParsedInlineAt | null
 // whitespace, a comma, or a period, and it is followed by whitespace,
 // punctuation, or the end of the line. Without them, prose such as
 // "$38,000 to $25,000" would read as math.
-function isInlineDollarMath(value: string, startIndex: number, body: string, endIndex: number): boolean {
+export function isInlineDollarMath(value: string, startIndex: number, body: string, endIndex: number): boolean {
   if (startIndex > 0 && value[startIndex - 1] === "$") return false;
   if (/^\s/.test(body)) return false;
   if (/[\s,.]$/.test(body)) return false;
