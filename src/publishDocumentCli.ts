@@ -48,6 +48,7 @@ import {
   publishPptxToGoogleSlides,
   readSlidesPptxBinding,
   recordSlidesPptxBinding,
+  type SlidesCommentLanding,
   type SlidesPptxRemoteState,
 } from "./publishPptxSlides.js";
 
@@ -64,6 +65,7 @@ type PublishDocumentArguments = {
   pdfFile?: string;
   pptxFile?: string;
   discardSlidesEdits: boolean;
+  keepComments: boolean;
   documentId?: string;
   folderId?: string;
   expectedVersion?: string;
@@ -176,7 +178,7 @@ function usage(exitCode: number): never {
   celorga publish document --file FILE --to beamer-pdf --out-file FILE.pdf [--line N] [--replace-existing] [--apply] [--format text|json]
   celorga publish document --file FILE --to google-docs [--folder-id ID] [--line N] [--apply] [--format text|json]
   celorga publish document --file FILE --to google-slides [--folder-id ID] [--line N] [--apply] [--format text|json]
-  celorga publish document --file FILE --to google-slides --pptx-file FILE.pptx [--folder-id ID | --document-id ID --replace-existing] [--discard-slides-edits] [--line N] [--apply] [--format text|json]
+  celorga publish document --file FILE --to google-slides --pptx-file FILE.pptx [--folder-id ID | --document-id ID --replace-existing] [--discard-slides-edits] [--keep-comments] [--line N] [--apply] [--format text|json]
   celorga publish document --file FILE --to google-sheets [--folder-id ID] [--line N] [--apply] [--format text|json]
   celorga publish document --file FILE --to google-drive-pdf --pdf-file FILE.pdf [--folder-id ID] [--line N] [--apply] [--format text|json]
   celorga publish document --file FILE --to google-docs|google-slides|google-sheets --document-id ID [--if-version VERSION] --replace-existing [--apply] [--format text|json]
@@ -198,8 +200,11 @@ Celorga's generated deck. The deck text is checked for local paths, corpus
 links, Org markup, hidden slides, comments, and author metadata. The Slides
 file is recorded in the note (ORG2_PUBLISH_GOOGLE_SLIDES_*), and a later
 publish replaces that file in place, keeping its ID and link. Replacement is
-refused when the Slides file has comments, or was edited in Slides after the
-last upload unless --discard-slides-edits is given.`);
+refused when the Slides file was edited in Slides after the last upload unless
+--discard-slides-edits is given, and when it has comments unless
+--keep-comments is given. Kept comments stay on the slide with the same
+number, not with its content; the preview lists each comment thread with that
+slide's title in the current and the new deck.`);
   process.exit(exitCode);
 }
 
@@ -219,6 +224,7 @@ function parseArguments(args: string[]): PublishDocumentArguments {
   let pdfFile: string | undefined;
   let pptxFile: string | undefined;
   let discardSlidesEdits = false;
+  let keepComments = false;
   let documentId: string | undefined;
   let folderId: string | undefined;
   let expectedVersion: string | undefined;
@@ -253,6 +259,7 @@ function parseArguments(args: string[]): PublishDocumentArguments {
     else if (argument === "--pdf-file") pdfFile = requiredValue(args, index++, argument);
     else if (argument === "--pptx-file") pptxFile = requiredValue(args, index++, argument);
     else if (argument === "--discard-slides-edits") discardSlidesEdits = true;
+    else if (argument === "--keep-comments") keepComments = true;
     else if (argument === "--document-id") documentId = requiredValue(args, index++, argument);
     else if (argument === "--folder-id") folderId = requiredValue(args, index++, argument);
     else if (argument === "--if-version") expectedVersion = requiredValue(args, index++, argument);
@@ -277,6 +284,7 @@ function parseArguments(args: string[]): PublishDocumentArguments {
   if (usesBucketOptions && destination !== "bucket") throw new Error("bucket options require --to bucket");
   if (pptxFile && destination !== "google-slides") throw new Error("--pptx-file only applies to --to google-slides");
   if (discardSlidesEdits && !pptxFile) throw new Error("--discard-slides-edits requires --pptx-file");
+  if (keepComments && !pptxFile) throw new Error("--keep-comments requires --pptx-file");
   if (destination === "bucket") {
     if (outDir || outFile) throw new Error("--out-dir and --out-file do not apply to --to bucket");
     if (documentId || folderId || expectedVersion) throw new Error("Google Drive options require a Google destination");
@@ -319,6 +327,7 @@ function parseArguments(args: string[]): PublishDocumentArguments {
     ...(pdfFile !== undefined ? { pdfFile } : {}),
     ...(pptxFile !== undefined ? { pptxFile } : {}),
     discardSlidesEdits,
+    keepComments,
     ...(documentId !== undefined ? { documentId } : {}),
     ...(folderId !== undefined ? { folderId } : {}),
     ...(expectedVersion !== undefined ? { expectedVersion } : {}),
@@ -429,6 +438,8 @@ async function publishPptxDeck(
         remote = await checkSlidesPptxTarget(documentId, binding, {
           accessToken,
           discardSlidesEdits: arguments_.discardSlidesEdits,
+          keepComments: arguments_.keepComments,
+          newTitles: deck.titles,
         });
         blocked.push(...remote.blocked);
         delete (remote as { etag?: string }).etag;
@@ -445,6 +456,7 @@ async function publishPptxDeck(
     accessToken,
     binding,
     discardSlidesEdits: arguments_.discardSlidesEdits,
+    keepComments: arguments_.keepComments,
     ...(documentId ? { documentId } : {}),
     ...(arguments_.folderId ? { folderId: arguments_.folderId } : {}),
   });
@@ -503,6 +515,15 @@ function printTextPreview(
     const remote = destination.remote as (SlidesPptxRemoteState & { checked?: false; reason?: string }) | undefined;
     if (remote?.checked === false) console.log(`remote: not checked; ${remote.reason}`);
     else if (remote) console.log(`remote: ${remote.comments ? "has comments" : "no comments"}; ${remote.editedSinceLastUpload === undefined ? "Slides edits cannot be detected" : remote.editedSinceLastUpload ? `edited in Slides since the last upload (${remote.modifiedTime})` : "no Slides edits since the last upload"}`);
+    const threads = (remote?.commentThreads ?? (destination.commentThreads as SlidesCommentLanding[] | undefined)) || [];
+    if (threads.length) {
+      const verb = arguments_.apply ? "kept" : arguments_.keepComments ? "kept by the replacement" : "on the Slides file";
+      console.log(`comments ${verb} (each stays on the slide with the same number, not with its content):`);
+      for (const thread of threads) {
+        console.log(`  [${thread.resolved ? "resolved" : "open"}] ${thread.author || "unknown"}: "${thread.comment}" -> ${thread.afterReplace}`);
+      }
+      if (remote?.oldTitlesUnavailable) console.log(`  note: ${remote.oldTitlesUnavailable}`);
+    }
     for (const finding of (destination.findings as string[]) || []) console.log(`finding: ${finding}`);
     for (const warning of (destination.warnings as string[]) || []) console.log(`warning: ${warning}`);
     for (const reason of (destination.blocked as string[]) || []) console.log(`blocked: ${reason}`);

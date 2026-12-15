@@ -9,8 +9,10 @@ import { GOOGLE_SLIDES_MIME_TYPE, preparePublishedDocument } from "../dist/publi
 import {
   PPTX_MEDIA_TYPE,
   inspectPptx,
+  checkSlidesPptxTarget,
   publishPptxToGoogleSlides,
   readSlidesPptxBinding,
+  slidesCommentLanding,
   recordSlidesPptxBinding,
 } from "../dist/publishPptxSlides.js";
 
@@ -157,6 +159,7 @@ function fakeDrive(script) {
   const fetchImpl = async (url, init = {}) => {
     calls.push({ url: String(url), init });
     const respond = script(String(url), init, calls);
+    if (respond.raw) return new Response(respond.raw, { status: respond.status ?? 200 });
     return new Response(JSON.stringify(respond.body ?? {}), { status: respond.status ?? 200 });
   };
   return { calls, fetchImpl };
@@ -189,9 +192,14 @@ const sleep = async (milliseconds) => { sleeps.push(milliseconds); };
   assert.equal(drive.calls.filter((call) => call.init.method === "GET").length, 3);
 }
 
-function replaceScript({ comments = [], modifiedDate = "2026-02-01T10:00:04.000Z", mimeType = GOOGLE_SLIDES_MIME_TYPE } = {}) {
+function replaceScript({ comments = [], commentPages, currentDeck = cleanDeck, exportStatus = 200, modifiedDate = "2026-02-01T10:00:04.000Z", mimeType = GOOGLE_SLIDES_MIME_TYPE } = {}) {
   return fakeDrive((url, init) => {
-    if (url.includes("/comments?")) return { body: { comments } };
+    if (url.includes("/comments?")) {
+      if (!commentPages) return { body: { comments } };
+      const token = new URL(url).searchParams.get("pageToken") ?? "0";
+      return { body: commentPages[Number(token)] };
+    }
+    if (url.includes("/export?")) return exportStatus === 200 ? { raw: currentDeck } : { status: exportStatus, body: { error: { message: "exportSizeLimitExceeded" } } };
     if (init.method === "PUT") return { body: { id: "slides-old", mimeType } };
     return { body: { id: "slides-old", title: "Quarterly plan", mimeType, modifiedDate, version: "12", etag: "\"etag-1\"", alternateLink: "https://docs.google.com/presentation/d/slides-old/edit", capabilities: { canEdit: true } } };
   });
@@ -215,9 +223,87 @@ const binding = { fileId: "slides-old", modifiedTime: "2026-02-01T10:00:04Z", pp
   const drive = replaceScript({ comments: [{ id: "c1" }] });
   await assert.rejects(
     publishPptxToGoogleSlides(publication, clean, { accessToken: "test-token", fetchImpl: drive.fetchImpl, sleep, documentId: "slides-old", binding }),
-    /has comments/,
+    /has 1 comment thread; .*same number.*pass --keep-comments/,
   );
   assert.equal(drive.calls.some((call) => call.init.method === "PUT"), false);
+}
+
+// ------------------------------------------------------------- kept comments
+
+// The Slides file now holds Intro, Quarterly plan, Timeline; the new deck drops Intro,
+// so the comment on slide 2 (Quarterly plan) will sit on Timeline after the replacement.
+const currentDeck = pptx({ slides: [slideXml("Intro", "Hi"), slideXml("Quarterly plan", "Old"), slideXml("Timeline", "Old")] });
+const threads = [
+  { author: { displayName: "Alex Reviewer" }, content: "Is the  widget\n date right? ".repeat(6), resolved: false, anchor: JSON.stringify({ r: "head", page: "p2" }) },
+  { author: { displayName: "Sam" }, content: "Done", resolved: true, anchor: JSON.stringify({ pages: ["p1"] }) },
+  { author: { displayName: "Kim" }, content: "Extra slide?", anchor: "{\"page\":\"p3\"}" },
+  { author: { displayName: "Lee" }, content: "Whole deck", anchor: "" },
+  { author: { displayName: "Removed" }, content: "gone", deleted: true, anchor: "{\"page\":\"p1\"}" },
+];
+
+{
+  const landing = slidesCommentLanding(threads[0], clean.titles, ["Intro", "Quarterly plan", "Timeline"]);
+  assert.equal(landing.comment.length, 70);
+  assert.match(landing.comment, /^Is the widget date right\? Is/);
+  assert.deepEqual({ ...landing, comment: undefined }, {
+    author: "Alex Reviewer", resolved: false, comment: undefined, slide: 2,
+    oldTitle: "Quarterly plan", newTitle: "Timeline", titleChanged: true,
+    afterReplace: 'slide 2, now "Quarterly plan"; after the replacement "Timeline" (different slide)',
+  });
+  assert.equal(slidesCommentLanding(threads[2], clean.titles).afterReplace, "slide 3; the new deck does not have that slide");
+  assert.equal(slidesCommentLanding(threads[3], clean.titles).afterReplace, "not tied to a slide");
+  assert.equal(slidesCommentLanding({ anchor: '{"page":"g1a2b3"}' }, clean.titles).afterReplace, "not tied to a numbered slide (anchored to Slides page g1a2b3)");
+  assert.equal(slidesCommentLanding(threads[1], clean.titles, ["Quarterly plan"]).titleChanged, false);
+}
+
+{
+  // Preview check: every thread across pages, deleted ones skipped, titles from an export of the current deck.
+  const drive = replaceScript({ commentPages: [{ comments: threads.slice(0, 2), nextPageToken: "1" }, { comments: threads.slice(2) }], currentDeck });
+  const state = await checkSlidesPptxTarget("slides-old", binding, { accessToken: "test-token", fetchImpl: drive.fetchImpl, newTitles: clean.titles });
+  assert.equal(state.comments, true);
+  assert.equal(state.commentThreads.length, 4);
+  assert.deepEqual(state.commentThreads.map((thread) => thread.afterReplace), [
+    'slide 2, now "Quarterly plan"; after the replacement "Timeline" (different slide)',
+    'slide 1, now "Intro"; after the replacement "Quarterly plan" (different slide)',
+    'slide 3, now "Timeline"; the new deck does not have that slide',
+    "not tied to a slide",
+  ]);
+  assert.deepEqual(state.commentThreads.map((thread) => thread.resolved), [false, true, false, false]);
+  assert.match(state.blocked.join("\n"), /has 4 comment threads; .*pass --keep-comments/);
+  const exportCall = drive.calls.find((call) => call.url.includes("/export?"));
+  assert.match(exportCall.url, /drive\/v3\/files\/slides-old\/export\?mimeType=application%2Fvnd\.openxmlformats/);
+  assert.equal(drive.calls.some((call) => call.init.method !== "GET"), false, "the check only reads");
+
+  const kept = await checkSlidesPptxTarget("slides-old", binding, { accessToken: "test-token", fetchImpl: replaceScript({ comments: threads, currentDeck }).fetchImpl, newTitles: clean.titles, keepComments: true });
+  assert.deepEqual(kept.blocked, [], "--keep-comments lifts only the comment refusal");
+  assert.equal(kept.commentThreads.length, 4);
+}
+
+{
+  // The current deck cannot be exported: comments are still listed, without the current titles.
+  const drive = replaceScript({ comments: threads.slice(0, 1), exportStatus: 403 });
+  const state = await checkSlidesPptxTarget("slides-old", binding, { accessToken: "test-token", fetchImpl: drive.fetchImpl, newTitles: clean.titles, keepComments: true });
+  assert.equal(state.commentThreads[0].afterReplace, 'slide 2; after the replacement "Timeline"');
+  assert.match(state.oldTitlesUnavailable, /could not be read: Google Drive export of the current deck failed \(403\)/);
+  assert.deepEqual(state.blocked, []);
+}
+
+{
+  // --keep-comments replaces in place; the other guards still apply.
+  const drive = replaceScript({ comments: threads, currentDeck });
+  const result = await publishPptxToGoogleSlides(publication, clean, { accessToken: "test-token", fetchImpl: drive.fetchImpl, sleep, documentId: "slides-old", binding, keepComments: true, settleIntervalMs: 10, settleLimitMs: 100 });
+  const put = drive.calls.find((call) => call.init.method === "PUT");
+  assert.equal(put.init.headers["if-match"], "\"etag-1\"", "the ETag guard still applies");
+  assert.equal(drive.calls.some((call) => /\/comments\b/.test(call.url) && call.init.method !== "GET"), false, "comments are never written");
+  assert.equal(result.commentThreads.length, 4);
+  assert.ok(drive.calls.indexOf(put) < drive.calls.length - 2, "modifiedTime is read after the upload settles");
+
+  const edited = replaceScript({ comments: threads, currentDeck, modifiedDate: "2026-02-03T09:00:00.000Z" });
+  await assert.rejects(
+    publishPptxToGoogleSlides(publication, clean, { accessToken: "test-token", fetchImpl: edited.fetchImpl, sleep, documentId: "slides-old", binding, keepComments: true }),
+    /edited after the last upload.*--discard-slides-edits/,
+  );
+  assert.equal(edited.calls.some((call) => call.init.method === "PUT"), false);
 }
 
 {
@@ -293,6 +379,13 @@ try {
   const generatedOverPptx = run("--to", "google-slides", "--document-id", "slides-old", "--replace-existing", "--format", "json");
   assert.notEqual(generatedOverPptx.status, 0);
   assert.match(generatedOverPptx.stderr, /was published from a PowerPoint file; pass --pptx-file/);
+
+  const keepWithoutPptx = run("--to", "google-slides", "--keep-comments");
+  assert.notEqual(keepWithoutPptx.status, 0);
+  assert.match(keepWithoutPptx.stderr, /--keep-comments requires --pptx-file/);
+
+  const keepPreview = run("--to", "google-slides", "--pptx-file", deckPath, "--keep-comments", "--format", "json");
+  assert.equal(keepPreview.status, 0, keepPreview.stderr);
 
   const missingToken = run("--to", "google-slides", "--pptx-file", deckPath, "--apply");
   assert.notEqual(missingToken.status, 0);

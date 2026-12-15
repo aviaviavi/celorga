@@ -305,6 +305,32 @@ type DriveV2File = {
 
 const V2_FIELDS = "id,title,mimeType,modifiedDate,version,alternateLink,etag,labels(trashed),capabilities(canEdit),lastModifyingUser(displayName,isAuthenticatedUser)";
 
+/**
+ * Where one comment thread sits after a replacement.
+ *
+ * Drive keeps comments, anchors included, when the media of a Slides file is
+ * replaced. A deck converted from PowerPoint names its slides p1, p2, ... by
+ * position, so a comment stays on the slide with the same number, whatever
+ * that slide holds after the replacement.
+ */
+export type SlidesCommentLanding = {
+  author: string;
+  resolved: boolean;
+  /** The comment text, whitespace collapsed and cut to 70 characters. */
+  comment: string;
+  /** The 1-based slide number the comment is anchored to, when the anchor names one. */
+  slide?: number;
+  /** The anchored Slides page when it is not a numbered slide (pN). */
+  anchorPage?: string;
+  /** That slide's title in the Slides file now; absent when the current deck could not be read. */
+  oldTitle?: string;
+  /** That slide's title in the uploaded deck; absent when the new deck has fewer slides. */
+  newTitle?: string;
+  /** True when the slide's title differs between the two decks, so the comment may sit on unrelated content. */
+  titleChanged?: boolean;
+  afterReplace: string;
+};
+
 export type SlidesPptxRemoteState = {
   fileId: string;
   name?: string;
@@ -313,6 +339,10 @@ export type SlidesPptxRemoteState = {
   modifiedTime?: string;
   lastModifiedBy?: string;
   comments: boolean;
+  /** Every comment thread (resolved ones included) and where it lands after the replacement. */
+  commentThreads?: SlidesCommentLanding[];
+  /** Why the current deck's slide titles are missing from commentThreads, when they are. */
+  oldTitlesUnavailable?: string;
   /** Set when the file changed in Google Slides after the recorded upload. */
   editedSinceLastUpload?: boolean;
   /** Reasons a replacement is refused. */
@@ -351,6 +381,103 @@ function driveRequest(options: SlidesPptxDriveOptions) {
         throw new Error(`Google Drive ${operation} returned invalid JSON`);
       }
     },
+    async bytes(url: string, init: RequestInit, operation: string): Promise<Buffer> {
+      const response = await request(url, init);
+      if (!response.ok) {
+        const detail = (await response.text()).trim().slice(0, 1_000).split(accessToken).join("[redacted]");
+        throw new Error(`Google Drive ${operation} failed (${response.status})${detail ? `: ${detail}` : ""}`);
+      }
+      return Buffer.from(await response.arrayBuffer());
+    },
+  };
+}
+
+type DriveComment = {
+  author?: { displayName?: string };
+  content?: string;
+  resolved?: boolean;
+  anchor?: string;
+  deleted?: boolean;
+};
+
+const MAX_COMMENT_PAGES = 50;
+
+/** Every comment thread on the file, resolved ones included. */
+async function commentThreads(drive: ReturnType<typeof driveRequest>, fileId: string): Promise<DriveComment[]> {
+  const threads: DriveComment[] = [];
+  let pageToken: string | undefined;
+  for (let page = 0; page < MAX_COMMENT_PAGES; page += 1) {
+    const query = new URLSearchParams({
+      includeDeleted: "false",
+      pageSize: "100",
+      fields: "nextPageToken,comments(author(displayName),content,resolved,anchor,deleted)",
+      ...(pageToken ? { pageToken } : {}),
+    });
+    const body = await drive.json<{ comments?: DriveComment[]; nextPageToken?: string }>(
+      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}/comments?${query}`,
+      { method: "GET", headers: { authorization: drive.authorization } },
+      "comment check",
+    );
+    threads.push(...(Array.isArray(body.comments) ? body.comments : []).filter((comment) => !comment.deleted));
+    pageToken = body.nextPageToken;
+    if (!pageToken) return threads;
+  }
+  throw new Error(`Google Drive returned more than ${MAX_COMMENT_PAGES * 100} comments for ${fileId}; refusing to guess where they land`);
+}
+
+/** The slide titles of the Slides file as it is now, read from a PowerPoint export. */
+async function currentSlideTitles(drive: ReturnType<typeof driveRequest>, fileId: string): Promise<string[]> {
+  const query = new URLSearchParams({ mimeType: PPTX_MEDIA_TYPE });
+  const bytes = await drive.bytes(
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}/export?${query}`,
+    { method: "GET", headers: { authorization: drive.authorization } },
+    "export of the current deck",
+  );
+  return inspectPptx(bytes).titles;
+}
+
+function quoteTitle(title: string | undefined): string {
+  return title ? `"${title}"` : "(untitled)";
+}
+
+/** Where a comment sits after the replacement; see SlidesCommentLanding. */
+export function slidesCommentLanding(thread: DriveComment, newTitles: string[], oldTitles?: string[]): SlidesCommentLanding {
+  let anchor: { page?: unknown; pages?: unknown } = {};
+  try {
+    const parsed: unknown = JSON.parse(thread.anchor || "{}");
+    if (parsed && typeof parsed === "object") anchor = parsed as typeof anchor;
+  } catch {
+    // An unreadable anchor is treated as not tied to a slide.
+  }
+  const page = typeof anchor.page === "string"
+    ? anchor.page
+    : Array.isArray(anchor.pages) && typeof anchor.pages[0] === "string" ? anchor.pages[0] : undefined;
+  const match = /^p(\d+)$/.exec(page ?? "");
+  const slide = match ? Number(match[1]) : undefined;
+  const base = {
+    author: thread.author?.displayName ?? "",
+    resolved: Boolean(thread.resolved),
+    comment: (thread.content ?? "").split(/\s+/).filter(Boolean).join(" ").slice(0, 70),
+  };
+  if (slide === undefined) {
+    return {
+      ...base,
+      ...(page ? { anchorPage: page } : {}),
+      afterReplace: page ? `not tied to a numbered slide (anchored to Slides page ${page})` : "not tied to a slide",
+    };
+  }
+  const oldTitle = oldTitles && slide <= oldTitles.length ? oldTitles[slide - 1] : undefined;
+  const newTitle = slide <= newTitles.length ? newTitles[slide - 1] : undefined;
+  const titleChanged = oldTitles !== undefined && newTitle !== undefined && oldTitle !== newTitle;
+  const now = oldTitles === undefined ? "" : oldTitle === undefined ? ", which the current deck does not have" : `, now ${quoteTitle(oldTitle)}`;
+  const after = newTitle === undefined ? "the new deck does not have that slide" : `after the replacement ${quoteTitle(newTitle)}`;
+  return {
+    ...base,
+    slide,
+    ...(oldTitle !== undefined ? { oldTitle } : {}),
+    ...(newTitle !== undefined ? { newTitle } : {}),
+    ...(oldTitles !== undefined ? { titleChanged } : {}),
+    afterReplace: `slide ${slide}${now}; ${after}${titleChanged ? " (different slide)" : ""}`,
   };
 }
 
@@ -367,15 +494,25 @@ async function readV2File(drive: ReturnType<typeof driveRequest>, fileId: string
   );
 }
 
+export type SlidesPptxTargetCheckOptions = SlidesPptxDriveOptions & {
+  discardSlidesEdits?: boolean;
+  /** Replace even though the file has comments; each stays on the slide with the same number. */
+  keepComments?: boolean;
+  /** Slide titles of the deck about to be uploaded, used to show where each comment lands. */
+  newTitles?: string[];
+};
+
 /**
  * Reads the Slides file a replacement would overwrite and lists what blocks it:
- * not a Slides file, trashed, not editable, has comments (a replacement would
- * orphan them), or edited in Slides since the recorded upload.
+ * not a Slides file, trashed, not editable, has comments (unless keepComments),
+ * or edited in Slides since the recorded upload. When the file has comments,
+ * each thread is listed with the slide it stays on and that slide's title in
+ * the current and the new deck.
  */
 export async function checkSlidesPptxTarget(
   fileId: string,
   binding: SlidesPptxBinding,
-  options: SlidesPptxDriveOptions & { discardSlidesEdits?: boolean },
+  options: SlidesPptxTargetCheckOptions,
 ): Promise<SlidesPptxRemoteState> {
   const drive = driveRequest(options);
   const current = await readV2File(drive, fileId);
@@ -383,14 +520,25 @@ export async function checkSlidesPptxTarget(
   if (current.mimeType !== GOOGLE_SLIDES_MIME_TYPE) blocked.push(`the target file is ${current.mimeType || "of an unknown type"}, not a Google Slides file`);
   if (current.labels?.trashed) blocked.push("the Google Slides file is in the trash");
   if (current.capabilities?.canEdit === false) blocked.push("the connected Google account cannot edit the Google Slides file");
-  const commentQuery = new URLSearchParams({ includeDeleted: "false", pageSize: "1", fields: "comments(id),nextPageToken" });
-  const comments = await drive.json<{ comments?: unknown[]; nextPageToken?: string }>(
-    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}/comments?${commentQuery}`,
-    { method: "GET", headers: { authorization: drive.authorization } },
-    "comment check",
-  );
-  const hasComments = (Array.isArray(comments.comments) && comments.comments.length > 0) || Boolean(comments.nextPageToken);
-  if (hasComments) blocked.push("the Google Slides file has comments, which a replacement would orphan; make the change in Slides or publish a new copy");
+  const threads = await commentThreads(drive, fileId);
+  const hasComments = threads.length > 0;
+  let landings: SlidesCommentLanding[] | undefined;
+  let oldTitlesUnavailable: string | undefined;
+  if (hasComments) {
+    let oldTitles: string[] | undefined;
+    if (current.mimeType === GOOGLE_SLIDES_MIME_TYPE && threads.some((thread) => /"p\d+"/.test(thread.anchor ?? ""))) {
+      try {
+        oldTitles = await currentSlideTitles(drive, fileId);
+      } catch (error) {
+        oldTitlesUnavailable = `the current deck's slide titles could not be read: ${error instanceof Error ? error.message : String(error)}`.slice(0, 300);
+      }
+    }
+    landings = threads.map((thread) => slidesCommentLanding(thread, options.newTitles ?? [], oldTitles));
+    if (!options.keepComments) {
+      const count = `${threads.length} comment thread${threads.length === 1 ? "" : "s"}`;
+      blocked.push(`the Google Slides file has ${count}; a replacement keeps each on the slide with the same number, whatever that slide then holds (see the comment list); pass --keep-comments to replace anyway`);
+    }
+  }
   const recordedFor = binding.fileId === fileId ? binding.modifiedTime : undefined;
   const editedSinceLastUpload = recordedFor !== undefined && current.modifiedDate !== undefined
     ? Date.parse(current.modifiedDate) !== Date.parse(recordedFor)
@@ -407,6 +555,8 @@ export async function checkSlidesPptxTarget(
     ...(current.modifiedDate ? { modifiedTime: current.modifiedDate } : {}),
     ...(current.lastModifyingUser?.displayName ? { lastModifiedBy: current.lastModifyingUser.displayName } : {}),
     comments: hasComments,
+    ...(landings ? { commentThreads: landings } : {}),
+    ...(oldTitlesUnavailable ? { oldTitlesUnavailable } : {}),
     ...(editedSinceLastUpload !== undefined ? { editedSinceLastUpload } : {}),
     blocked,
     ...(current.etag ? { etag: current.etag } : {}),
@@ -445,10 +595,14 @@ export type PublishPptxToGoogleSlidesOptions = SlidesPptxDriveOptions & {
   folderId?: string;
   binding?: SlidesPptxBinding;
   discardSlidesEdits?: boolean;
+  /** Replace even though the Slides file has comments; each stays on the slide with the same number. */
+  keepComments?: boolean;
 };
 
 export type PptxGoogleSlidesPublicationResult = GoogleWorkspacePublicationResult & {
   inputMediaType: typeof PPTX_MEDIA_TYPE;
+  /** Comment threads kept on the replaced file, with the slide each one sits on. */
+  commentThreads?: SlidesCommentLanding[];
   /** What to record in the note so the next publish replaces this file. */
   binding: Required<Pick<SlidesPptxBinding, "fileId" | "url" | "publishedAt" | "pptxSha256">> & SlidesPptxBinding;
 };
@@ -475,8 +629,10 @@ export async function publishPptxToGoogleSlides(
 
   let action: "create" | "update";
   let fileId: string;
+  let kept: SlidesCommentLanding[] | undefined;
   if (options.documentId) {
-    const state = await checkSlidesPptxTarget(options.documentId, options.binding ?? {}, options);
+    const state = await checkSlidesPptxTarget(options.documentId, options.binding ?? {}, { ...options, newTitles: deck.titles });
+    kept = state.commentThreads;
     if (state.blocked.length) throw new Error(`Refusing to replace the Google Slides file ${options.documentId}:\n- ${state.blocked.join("\n- ")}`);
     if (!state.etag) throw new Error("Google Drive did not return an ETag for the Google Slides file; refusing an unguarded replacement");
     const query = new URLSearchParams({ uploadType: "multipart", supportsAllDrives: "true", fields: V2_FIELDS });
@@ -533,6 +689,7 @@ export async function publishPptxToGoogleSlides(
     projectionHash: publication.projectionHash,
     artifactHash: deck.sha256,
     inputMediaType: PPTX_MEDIA_TYPE,
+    ...(kept ? { commentThreads: kept } : {}),
     binding: {
       fileId,
       url,
