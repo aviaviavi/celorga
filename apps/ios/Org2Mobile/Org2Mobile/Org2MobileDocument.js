@@ -575,6 +575,14 @@ var Org2MobileDocument = (() => {
     const raw = match[0];
     return rawInline({ type: "Entity", raw, nameRaw: match[1] ?? "" }, startIndex + raw.length);
   }
+  function isInlineDollarMath(value, startIndex, body, endIndex) {
+    if (startIndex > 0 && value[startIndex - 1] === "$") return false;
+    if (/^\s/.test(body)) return false;
+    if (/[\s,.]$/.test(body)) return false;
+    const after = value[endIndex];
+    if (after !== void 0 && /[\p{L}\p{N}_]/u.test(after)) return false;
+    return true;
+  }
   function parseLatexFragmentAt(value, startIndex) {
     if (value[startIndex] !== "$" && value[startIndex] !== "\\") return null;
     const rest = value.slice(startIndex);
@@ -584,7 +592,7 @@ var Org2MobileDocument = (() => {
       return rawInline({ type: "LatexFragment", raw: raw2, display: true }, startIndex + raw2.length);
     }
     match = /^\$([^$\n]+)\$/.exec(rest);
-    if (match) {
+    if (match && isInlineDollarMath(value, startIndex, match[1] ?? "", startIndex + match[0].length)) {
       const raw2 = match[0];
       return rawInline({ type: "LatexFragment", raw: raw2, display: false }, startIndex + raw2.length);
     }
