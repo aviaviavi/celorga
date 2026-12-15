@@ -126,4 +126,15 @@ assert.equal(
   "pdflatex failed at generated line 54: File `diagram.png' not found.",
 );
 
+// #+SUBTITLE becomes \subtitle in the preamble.
+{
+  const subtitled = renderPresentationToBeamer(parseOrgToCanonicalAst(
+    "#+TITLE: Roadmap\n#+SUBTITLE: Scarf in /LFX/ 2027\n* Section\n** Slide\nBody.\n",
+  ));
+  assert.equal(subtitled.presentation.metadata.subtitle, "Scarf in /LFX/ 2027");
+  assert.ok(subtitled.tex.includes("\\subtitle{Scarf in \\emph{LFX} 2027}"), subtitled.tex);
+  const plain = renderPresentationToBeamer(parseOrgToCanonicalAst("#+TITLE: Roadmap\n* Section\n** Slide\nBody.\n"));
+  assert.equal(plain.tex.includes("\\subtitle"), false);
+}
+
 console.log("presentation beamer tests passed");

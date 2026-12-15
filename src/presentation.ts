@@ -26,6 +26,7 @@ export type PresentationDiagnostic = {
 
 export type PresentationMetadata = {
   title: string;
+  subtitle?: string;
   author?: string;
   email?: string;
   date?: string;
@@ -234,6 +235,7 @@ function presentationMetadata(doc: DocumentNode): PresentationMetadata {
 
   return {
     title: firstKeywordValue(doc, "TITLE") || "Untitled presentation",
+    subtitle: firstKeywordValue(doc, "SUBTITLE"),
     author: firstKeywordValue(doc, "AUTHOR"),
     email: firstKeywordValue(doc, "EMAIL"),
     date: firstKeywordValue(doc, "DATE"),
@@ -934,6 +936,7 @@ export function renderPresentationToBeamer(doc: DocumentNode): BeamerRenderResul
     `\\author{${author}}`,
     `\\date{${metadata.date ? renderText(metadata.date) : "\\today"}}`,
     `\\title{${title}}`,
+    metadata.subtitle ? `\\subtitle{${renderInlines(parseInlinesFromText(metadata.subtitle))}}` : "",
   ].filter(Boolean);
 
   const frontMatter = [

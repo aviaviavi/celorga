@@ -652,7 +652,7 @@ The compiler parses once and renders each target from the same structure.
 
 Document metadata and Beamer compatibility keywords include:
 
-- =#+TITLE:=, =#+AUTHOR:=, =#+DATE:=
+- =#+TITLE:=, =#+SUBTITLE:=, =#+AUTHOR:=, =#+DATE:=
 - =#+LATEX_CLASS_OPTIONS:=
 - =#+BEAMER_THEME:=, =#+BEAMER_COLOR_THEME:=, =#+BEAMER_FONT_THEME:=
 - =#+BEAMER_INNER_THEME:=, =#+BEAMER_OUTER_THEME:=
