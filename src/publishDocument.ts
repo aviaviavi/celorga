@@ -1256,6 +1256,15 @@ export async function publishToGoogleWorkspace(
     method: "GET",
     headers: { authorization },
   });
+  if (metadataResponse.status === 404) {
+    // Drive also reports missing read access as a 404. Keep the original link.
+    throw new Error(
+      `Google Drive cannot find ${spec.displayName} file ${options.documentId} for the connected account (404). `
+        + "The file may be missing or outside Celorga's per-file access (drive.file). "
+        + "Open the original link in Drive and check the account. If it opens, try the Google account "
+        + "and OAuth client used to publish it, or update it from the original Mac.",
+    );
+  }
   const current = await googleJsonResponse<GoogleDriveV2FileMetadata>(metadataResponse, "metadata check", [accessToken]);
   if (current.labels?.trashed) throw new Error(`The ${spec.displayName} file is in the trash`);
   if (current.mimeType !== spec.targetMediaType) throw new Error(`The target Google Drive file is not a ${spec.displayName} file`);

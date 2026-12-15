@@ -38,6 +38,8 @@ SCHEDULED: <2026-09-01 Tue>
 :PROPERTIES:
 :ID: ${privateId}
 :SECRET: ${secretValue}
+:ORG2_PUBLISH_GOOGLE_DOCS_ACCOUNT: publisher@example.com
+:ORG2_PUBLISH_GOOGLE_DOCS_OAUTH_CLIENT: example-client.apps.googleusercontent.com
 :END:
 The cited market is growing. [[id:${privateId}][Internal source]] [[https://example.com/report][External source]] [[unsafe:alert(1)][Unsafe alias]].
 Formatting: *bold*, /italic/, _underlined_, +struck+, =setting=value=, and ~code()~.
@@ -132,6 +134,7 @@ try {
   assert.match(html, /Internal source/);
   assert.match(html, /Private evidence row/);
   assert.doesNotMatch(html, /<span class="org2-todo|<span class="org2-tags|private:internal/);
+  assert.doesNotMatch(html + manifestText, /publisher@example|example-client/);
   assert.doesNotMatch(html, new RegExp(privateId));
   assert.doesNotMatch(html, new RegExp(secretValue));
   assert.doesNotMatch(html, /javascript:|file:|TBLFM|remote-code|<script>/i);
@@ -440,6 +443,29 @@ y: value
     /did not return an ETag.*refusing an unguarded replacement/i,
   );
   assert.deepEqual(missingEtagCalls.map((call) => call.init.method), ["GET"]);
+
+  // A metadata 404 can also mean this connection lacks per-file access.
+  const invisibleCalls = [];
+  await assert.rejects(
+    () => publishToGoogleDocs(prepared, {
+      accessToken: "ephemeral-test-token",
+      documentId: "doc-elsewhere",
+      replaceExisting: true,
+      fetchImpl: async (url, init) => {
+        invisibleCalls.push({ url: String(url), init });
+        return new Response(JSON.stringify({ error: { code: 404, message: "File not found: doc-elsewhere." } }), { status: 404 });
+      },
+    }),
+    (error) => {
+      assert.match(error.message, /cannot find Google Docs file doc-elsewhere/);
+      assert.match(error.message, /404/);
+      assert.match(error.message, /may be missing|may have been deleted/);
+      assert.match(error.message, /Google account and OAuth client/);
+      assert.doesNotMatch(error.message, /ephemeral-test-token/);
+      return true;
+    },
+  );
+  assert.deepEqual(invisibleCalls.map((call) => call.init.method), ["GET"], "an invisible file must stop before any upload");
 
   const commentedCalls = [];
   await assert.rejects(

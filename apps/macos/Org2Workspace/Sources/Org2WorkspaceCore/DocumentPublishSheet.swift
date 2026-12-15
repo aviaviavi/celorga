@@ -92,9 +92,9 @@ struct DocumentPublishSheet: View {
     .onChange(of: host) { _, _ in invalidatePreview() }
     .onChange(of: scope) { _, _ in invalidatePreview() }
     .onChange(of: googleFolderID) { _, _ in invalidatePreview() }
-    .onChange(of: existingGooglePublication?.fileID) { _, fileID in
-      if let fileID,
-         let linked = GoogleDriveAccountPreferences.accountID(forFileID: fileID),
+    .onChange(of: existingGooglePublication) { _, binding in
+      if let binding,
+         let linked = GoogleDriveAccountPreferences.publishingAccountID(for: binding),
          googleAccounts.contains(where: { $0.accountID == linked }) {
         selectedGoogleAccountID = linked
       }
@@ -358,9 +358,22 @@ struct DocumentPublishSheet: View {
             }
           }
           if let linked = existingGooglePublication,
-             let owner = GoogleDriveAccountPreferences.accountID(forFileID: linked.fileID),
+             let owner = GoogleDriveAccountPreferences.publishingAccountID(for: linked),
              owner != googleCredential.accountID {
-            Label("This file was last published from \(googleAccounts.first { $0.accountID == owner }?.accountLabel ?? owner). The selected account can update it only if it has edit access.", systemImage: "person.crop.circle.badge.exclamationmark")
+            if let ownerAccount = googleAccounts.first(where: { $0.accountID == owner }) {
+              Label("This file was last published from \(ownerAccount.accountLabel). The selected account can update it only if it has edit access.", systemImage: "person.crop.circle.badge.exclamationmark")
+                .font(.caption)
+                .foregroundStyle(.orange)
+            } else {
+              Label("This file was last published from \(owner), which is not connected on this Mac. Choose Add Another Google Account… to sign in.", systemImage: "person.crop.circle.badge.exclamationmark")
+                .font(.caption)
+                .foregroundStyle(.orange)
+            }
+          }
+          if let linked = existingGooglePublication,
+             let linkedClientID = linked.oauthClientID,
+             linkedClientID != googleCredential.clientID {
+            Label("This file was published through a different Google OAuth client (\(abbreviatedClientID(linkedClientID))). If Drive cannot find the file, try the original connection or update it from the Mac that published it.", systemImage: "key.slash")
               .font(.caption)
               .foregroundStyle(.orange)
           }
@@ -841,7 +854,7 @@ struct DocumentPublishSheet: View {
     errorText = nil
     defer { isWorking = false }
     do {
-      var googleAccessToken: String?
+      var googleAccount: GoogleDriveOAuthCredential?
       if destination == .googleDrive {
         guard let credential = googleCredential else {
           throw DocumentPublishingError.missingGoogleCredential
@@ -849,14 +862,16 @@ struct DocumentPublishSheet: View {
         let currentCredential = try await GoogleDriveOAuthClient().refreshingIfNeeded(credential)
         googleAccounts = try GoogleDriveOAuthCredentialKeychain.saveCredential(currentCredential)
         selectedGoogleAccountID = currentCredential.accountID
-        googleAccessToken = currentCredential.accessToken
+        googleAccount = currentCredential
       }
       let published = try await store.publishDocument(
         request,
-        googleAccessToken: googleAccessToken,
+        googleAccessToken: googleAccount?.accessToken,
+        googleAccountEmail: googleAccount?.accountEmail,
+        googleOAuthClientID: googleAccount?.clientID,
         publicLinkAccess: requestedPublicLinkAccess
       )
-      if case .googleDrive(_, _, let fileID, _, _) = published, let account = googleCredential {
+      if case .googleDrive(_, _, let fileID, _, _) = published, let account = googleAccount {
         GoogleDriveAccountPreferences.recordPublication(fileID: fileID, accountID: account.accountID)
       }
       outcome = published
@@ -907,7 +922,8 @@ struct DocumentPublishSheet: View {
   private func selectPreferredGoogleAccount() {
     selectedGoogleAccountID = GoogleDriveAccountPreferences.preferredAccountID(
       among: googleAccounts,
-      linkedFileID: existingGooglePublication?.fileID
+      linkedFileID: existingGooglePublication?.fileID,
+      linkedAccountEmail: existingGooglePublication?.accountEmail
     )
   }
 

@@ -312,6 +312,8 @@ extension WorkspaceStore {
   public func publishDocument(
     _ request: DocumentPublishRequest,
     googleAccessToken: String? = nil,
+    googleAccountEmail: String? = nil,
+    googleOAuthClientID: String? = nil,
     publicLinkAccess: PublicLinkAccess? = nil
   ) async throws -> DocumentPublishOutcome {
     guard request.destination.formats.contains(request.format) else {
@@ -430,7 +432,9 @@ extension WorkspaceStore {
         url: url,
         version: result.destinationString("version"),
         publishedAt: Date(),
-        scopeLine: request.line
+        scopeLine: request.line,
+        accountEmail: googleAccountEmail,
+        oauthClientID: googleOAuthClientID
       )
       do {
         try await persistGoogleDrivePublication(binding, in: sourceFile)
@@ -455,17 +459,14 @@ extension WorkspaceStore {
 
   /// One-click Update on the document's Google Drive pill: republishes the
   /// linked artifact in place with the account that published it, without
-  /// opening the publisher. With no connected account, opens the publisher.
+  /// opening the publisher. Ask first if the saved connection is unavailable.
   public func updateGoogleDrivePublication(_ binding: GoogleDrivePublicationBinding) async {
     guard updatingGoogleDrivePublicationID == nil, !isPublishingDocument else { return }
     let credentials = GoogleDriveOAuthCredentialKeychain.readCredentials()
-    guard let accountID = GoogleDriveAccountPreferences.preferredAccountID(
-            among: credentials,
-            linkedFileID: binding.fileID
-          ),
-          let credential = credentials.first(where: { $0.accountID == accountID })
-    else {
-      statusText = "Connect Google Drive to update this publication"
+    guard let credential = GoogleDriveAccountPreferences.automaticUpdateCredential(
+      for: binding, among: credentials
+    ) else {
+      statusText = "Check the Google Drive connection for this publication"
       presentDocumentPublisher()
       return
     }
@@ -477,7 +478,9 @@ extension WorkspaceStore {
       try GoogleDriveOAuthCredentialKeychain.saveCredential(current)
       let outcome = try await publishDocument(
         binding.updateRequest,
-        googleAccessToken: current.accessToken
+        googleAccessToken: current.accessToken,
+        googleAccountEmail: current.accountEmail,
+        googleOAuthClientID: current.clientID
       )
       if case .googleDrive(_, _, let fileID, _, _) = outcome {
         GoogleDriveAccountPreferences.recordPublication(fileID: fileID, accountID: current.accountID)
