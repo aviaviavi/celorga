@@ -621,11 +621,12 @@ Celorga can compile an Org-shaped outline into a backend-neutral presentation mo
 
 #+begin_src sh
 celorga export beamer --file talk.org
+celorga export beamer --file talk.org --out -
 celorga export beamer --file talk.org --out talk.tex --apply
 celorga export beamer --file talk.org --out talk.pdf --pdf --apply
 #+end_src
 
-Export previews by default. =--pdf= invokes =pdflatex= twice; use =--latex-engine COMMAND= to select another installed LaTeX engine.
+Export previews by default: the preview lists each section and slide with its source line and prints warnings, and =--out -= prints the generated TeX instead of writing a file. =--pdf= invokes =pdflatex= twice; use =--latex-engine COMMAND= to select another installed LaTeX engine.
 
 For pdfLaTeX compatibility, common Unicode arrows, comparison operators, checkmarks, bullets, dashes, and related symbols are translated to equivalent LaTeX commands in prose, headings, metadata, and literal/source blocks. This includes symbols such as =→=, =↘=, =≥=, and =✓= that pdfLaTeX's default UTF-8 layer does not define directly.
 

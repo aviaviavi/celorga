@@ -99,7 +99,7 @@ function sourceRangeOf(value: object): SourceRange | undefined {
   return range;
 }
 
-function inlinePlainText(nodes: InlineNode[]): string {
+export function inlinePlainText(nodes: InlineNode[]): string {
   return nodes
     .map((node) => {
       if (node.type === "Text") return node.value;

@@ -54,7 +54,7 @@ import { computeSubtreeRange, findHeadingAtOrAbove, isHeadlineLine, upsertHeadli
 import { findBacklinksInText, type Backlink } from "./backlinks.js";
 import { idLinkTargetId } from "./linkSearch.js";
 import { renderOrgDocumentToHtml, renderOrgExportIndexToHtml } from "./export.js";
-import { renderPresentationToBeamer } from "./presentation.js";
+import { inlinePlainText as presentationInlineText, renderPresentationToBeamer } from "./presentation.js";
 import { compileBeamerPdf } from "./beamerCompile.js";
 import { compileCorpus, compileCorpusIncremental, extractOwnedCheckboxIssues, renderCompiledCorpus } from "./corpusCompile.js";
 import { queryNodeActions } from "./nodeActions.js";
@@ -9728,11 +9728,14 @@ Flags:
       ? `celorga export beamer
 
 Usage:
-  celorga export beamer --file FILE [--out FILE] [--pdf] [--latex-engine COMMAND] [--apply]
+  celorga export beamer --file FILE [--out FILE|-] [--pdf] [--latex-engine COMMAND] [--apply]
+
+A preview lists the sections and slides with their source lines and prints
+any warnings to stderr.
 
 Flags:
   --file FILE             Input Org presentation
-  --out FILE              Output .tex or .pdf file
+  --out FILE              Output .tex or .pdf file; - prints the TeX to stdout
   --pdf                   Compile the generated Beamer source to PDF
   --latex-engine COMMAND  LaTeX engine command or path (default: pdflatex)
   --apply                 Write the output instead of previewing`
@@ -11625,10 +11628,31 @@ Flags:
         }
         return `${sourcePathInput}${extension}`;
       })();
+      // `--out -` prints the generated TeX so it can be inspected or piped.
+      if (exportOut === "-") {
+        if (exportPdf) {
+          console.error("Error: --out - prints TeX; it can't be combined with --pdf");
+          process.exit(1);
+        }
+        for (const diagnostic of rendered.diagnostics) {
+          console.error(
+            `Warning${diagnostic.line ? `:${diagnostic.line}` : ""}: ${diagnostic.message} (${diagnostic.code})`,
+          );
+        }
+        process.stdout.write(rendered.tex);
+        return;
+      }
       const outputPathInput = exportOut || defaultOutputPath;
       const outputPath = path.resolve(outputPathInput);
       let changed = true;
       let pdfBytes: number | undefined;
+      const slideOutline = rendered.presentation.sections.flatMap((section) =>
+        section.slides.map((slide) => ({
+          section: presentationInlineText(section.title).trim() || undefined,
+          title: presentationInlineText(slide.title).trim(),
+          line: slide.sourceRange?.startLine,
+        })),
+      );
 
       if (exportPdf) {
         if (exportApply) {
@@ -11673,6 +11697,7 @@ Flags:
               slideCount: rendered.presentation.sections.reduce((count, section) => count + section.slides.length, 0),
               engine: exportPdf ? exportLatexEngine : undefined,
               pdfBytes,
+              slides: slideOutline,
               diagnostics: rendered.diagnostics,
             },
             null,
@@ -11692,6 +11717,24 @@ Flags:
       process.stdout.write(
         `${verb} ${formatName}: ${sourcePathInput} -> ${outputPathInput}${exportApply && !changed ? " (unchanged)" : ""}\n`,
       );
+      const sectionCount = rendered.presentation.sections.filter((section) => section.title.length > 0).length;
+      const warningCount = warningDiagnostics.length;
+      process.stdout.write(
+        `  ${rendered.presentation.metadata.title}: ${sectionCount} section${sectionCount === 1 ? "" : "s"}, ${slideOutline.length} slide${slideOutline.length === 1 ? "" : "s"}, ${warningCount} warning${warningCount === 1 ? "" : "s"}\n`,
+      );
+      let previousSection: string | undefined;
+      slideOutline.forEach((slide, index) => {
+        if (slide.section && slide.section !== previousSection) process.stdout.write(`  ${slide.section}\n`);
+        previousSection = slide.section;
+        process.stdout.write(`    ${index + 1}. ${slide.title || "(untitled)"}${slide.line ? ` (line ${slide.line})` : ""}\n`);
+      });
+      if (!exportApply) {
+        process.stdout.write(
+          exportPdf
+            ? "  Pass --apply to compile and write the PDF.\n"
+            : "  Pass --apply to write the TeX, or --out - to print it.\n",
+        );
+      }
       return;
     }
 

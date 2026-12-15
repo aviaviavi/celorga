@@ -90,7 +90,29 @@ try {
   ));
   assert.equal(preview.kind, "export-beamer-tex");
   assert.equal(preview.slideCount, 3);
+  assert.equal(preview.slides.length, 3);
+  assert.equal(preview.slides[0].title, "Columns and source");
+  assert.equal(preview.slides[0].line, 11);
   assert.equal(fs.existsSync(output), false);
+
+  // The text preview lists what would be written, not just one line.
+  const textPreview = execFileSync(
+    "node",
+    [cli, "export", "beamer", "--file", fixture, "--out", output],
+    { encoding: "utf8", cwd: root },
+  );
+  assert.match(textPreview, /^Previewed Beamer TeX: /);
+  assert.match(textPreview, /Org2 Presentation Compatibility: 2 sections, 3 slides, 0 warnings/);
+  assert.match(textPreview, /    1\. Columns and source \(line 11\)/);
+  assert.match(textPreview, /Pass --apply to write the TeX, or --out - to print it\./);
+  assert.equal(fs.existsSync(output), false);
+
+  const printed = execFileSync(
+    "node",
+    [cli, "export", "beamer", "--file", fixture, "--out", "-"],
+    { encoding: "utf8", cwd: root },
+  );
+  assert.equal(printed, rendered.tex);
 
   execFileSync(
     "node",
