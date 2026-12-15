@@ -671,6 +671,10 @@ struct OrgHTMLDocumentView: NSViewRepresentable {
     )
     configuration.userContentController.add(
       context.coordinator,
+      name: OrgHTMLHeadingFolds.messageHandlerName
+    )
+    configuration.userContentController.add(
+      context.coordinator,
       name: Coordinator.checkboxMessageHandlerName
     )
     configuration.userContentController.add(
@@ -723,6 +727,9 @@ struct OrgHTMLDocumentView: NSViewRepresentable {
     coordinator.recordUsageEvent = recordUsageEvent
     coordinator.linkResolver = linkResolver
     coordinator.source = source
+    // Folds are remembered for whole files; an entry view renders a subtree
+    // whose heading paths differ from the file's.
+    coordinator.headingFoldFile = source.isSubtree ? nil : source.file
     coordinator.corpusRoot = corpusRoot
     coordinator.localResourceHandler.configure(
       source: source,
@@ -949,6 +956,19 @@ struct OrgHTMLDocumentView: NSViewRepresentable {
     var allowsEntryContextMenu = true
     var entryContextMenuLine: Int?
     var entryContextMenuListItemLines: ClosedRange<Int>?
+    /// The file whose heading folds this page remembers, or nil.
+    var headingFoldFile: String?
+    var headingFoldMemory: OrgHTMLHeadingFoldMemory = .shared
+
+    /// Folds the headings that were folded when this file was last shown.
+    /// Runs before the page is revealed or its scroll offset restored.
+    func applyHeadingFolds(to webView: WKWebView) {
+      webView.evaluateJavaScript(OrgHTMLHeadingFolds.installationScript)
+      guard let file = headingFoldFile,
+            let invocation = OrgHTMLHeadingFolds.applyInvocation(keys: headingFoldMemory.foldedKeys(for: file))
+      else { return }
+      webView.evaluateJavaScript(invocation)
+    }
     private var linkContextMenuHandler: OrgLinkContextMenu.MenuHandler?
     var reportStatus: @MainActor (String) -> Void = { _ in }
     var allowsCheckboxMutations = false
@@ -1252,6 +1272,7 @@ struct OrgHTMLDocumentView: NSViewRepresentable {
       applyCheckboxMutations(to: webView)
       applyOutlineMoves(to: webView)
       applyTablePersistence(to: webView)
+      applyHeadingFolds(to: webView)
       installRichCopyHandler(in: webView)
       // Before the entry menu handler: a right-click on a link shows the
       // link actions (and the entry actions below them) in one menu.
@@ -1274,7 +1295,7 @@ struct OrgHTMLDocumentView: NSViewRepresentable {
         removeFreezeFrame(animated: true)
       } else {
         if let restorationSourceLine {
-          applySourceLineScroll(restorationSourceLine, to: webView)
+          applySourceLineScroll(restorationSourceLine, revealingFolds: false, to: webView)
         }
         removeFreezeFrame(animated: true)
       }
@@ -1294,6 +1315,13 @@ struct OrgHTMLDocumentView: NSViewRepresentable {
         showLinkPreview(target: target, token: token, label: payload["label"] as? String)
       case Self.paneActivationMessageHandlerName:
         activateWorkspacePane()
+      case OrgHTMLHeadingFolds.messageHandlerName:
+        guard let file = headingFoldFile,
+              let payload = message.body as? [String: Any],
+              let key = payload["key"] as? String,
+              let folded = payload["folded"] as? Bool
+        else { return }
+        headingFoldMemory.setHeading(key, folded: folded, in: file)
       case Self.viewportMessageHandlerName:
         let line = (message.body as? NSNumber)?.intValue
         reportViewportSourceLine(line.flatMap { $0 > 0 ? $0 : nil })
@@ -1691,6 +1719,7 @@ struct OrgHTMLDocumentView: NSViewRepresentable {
             })
             .filter((entry) =>
               entry.start > 0 &&
+              (entry.rect.width > 0 || entry.rect.height > 0) &&
               entry.rect.bottom >= 0 &&
               entry.rect.top <= viewportHeight
             );
@@ -2009,7 +2038,7 @@ struct OrgHTMLDocumentView: NSViewRepresentable {
       scrollRequest = request
       guard let request else { return }
       if case .sourceLine(let line) = request.target {
-        applySourceLineScroll(line, to: webView)
+        applySourceLineScroll(line, revealingFolds: true, to: webView)
         highlightLinkTargetIfNeeded(request, in: webView)
         return
       }
@@ -2046,10 +2075,11 @@ struct OrgHTMLDocumentView: NSViewRepresentable {
       ))
     }
 
-    private func applySourceLineScroll(_ line: Int, to webView: WKWebView) {
+    private func applySourceLineScroll(_ line: Int, revealingFolds: Bool, to webView: WKWebView) {
       let script = """
         (() => {
           const line = \(line);
+          const revealFolds = \(revealingFolds ? "true" : "false");
           const reveal = () => {
             const elements = Array.from(document.querySelectorAll('[data-org2-start-line]'));
             const candidates = elements.filter((element) => {
@@ -2072,10 +2102,21 @@ struct OrgHTMLDocumentView: NSViewRepresentable {
               .sort((lhs, rhs) =>
                 Number(rhs.dataset.org2StartLine || 0) - Number(lhs.dataset.org2StartLine || 0)
               )[0];
-            const target = containingTarget || followingTarget || precedingTarget;
+            let target = containingTarget || followingTarget || precedingTarget;
+            // Restoring a position keeps folds; aim at the folded heading
+            // that hides the line instead.
+            for (let hidden = !revealFolds && target ? target.parentElement?.closest('details.org2-headline:not([open])') : null; hidden;
+                 hidden = hidden.parentElement?.closest('details.org2-headline:not([open])')) {
+              target = hidden;
+            }
             if (target) {
               const source = target.closest('details.org2-large-source');
               if (source && line > Number(source.dataset.org2StartLine || 0)) source.open = true;
+              // A remembered fold must not hide the line being navigated to.
+              for (let folded = revealFolds ? target.parentElement?.closest('details.org2-headline:not([open])') : null; folded;
+                   folded = folded.parentElement?.closest('details.org2-headline:not([open])')) {
+                folded.open = true;
+              }
               const viewportHeight = Math.max(1, window.innerHeight || 1);
               const anchorY = Math.min(Math.max(viewportHeight * 0.32, 48), viewportHeight - 1);
               const targetY = window.scrollY + target.getBoundingClientRect().top;
