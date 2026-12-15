@@ -1899,6 +1899,53 @@ extension WorkspaceStore {
     return false
   }
 
+  /// Surface shortcuts (⌘2 Agenda, ⌥⌘K Calendar, …) switch to a tab that
+  /// already shows the surface instead of opening it again in this tab.
+  public func openSurfaceFromShortcut(_ surface: WorkspaceSurface) {
+    if selectWorkspaceTabShowingSurface(surface) { return }
+    makeSurfacePrimary(surface)
+  }
+
+  /// Selects another tab whose surface pane shows `surface`, preferring one
+  /// where that surface is the focused pane (the tab titled after it).
+  /// Returns false, leaving the current tab alone, when the current tab
+  /// already shows the surface or no other tab does.
+  @discardableResult
+  public func selectWorkspaceTabShowingSurface(
+    _ surface: WorkspaceSurface,
+    runsAndReviewPage page: RunsAndReviewPage? = nil
+  ) -> Bool {
+    if workspaceTabs.count < 2 { return false }
+    if selectedSurface == surface,
+       !isWorkspaceSurfacePaneClosed,
+       page == nil || runsAndReviewPage == page {
+      return false
+    }
+    let candidates = workspaceTabs.compactMap { tab -> (WorkspaceTab.ID, WorkspaceNavigationSnapshot)? in
+      guard tab.id != selectedWorkspaceTabID,
+            let snapshot = workspaceTabStates[tab.id]?.navigation,
+            Self.navigationSnapshot(snapshot, showsSurface: surface, runsAndReviewPage: page)
+      else { return nil }
+      return (tab.id, snapshot)
+    }
+    guard let match = candidates.first(where: { $0.1.activeWorkspacePane == .surface }) ?? candidates.first else {
+      return false
+    }
+    selectWorkspaceTab(match.0)
+    statusText = "Switched to the open \(surface.title) tab"
+    return true
+  }
+
+  static func navigationSnapshot(
+    _ snapshot: WorkspaceNavigationSnapshot,
+    showsSurface surface: WorkspaceSurface,
+    runsAndReviewPage page: RunsAndReviewPage?
+  ) -> Bool {
+    guard snapshot.selectedSurface == surface, !snapshot.isWorkspaceSurfacePaneClosed else { return false }
+    if let page, snapshot.runsAndReviewPage != page { return false }
+    return true
+  }
+
   public func makeSurfacePrimary(_ surface: WorkspaceSurface) {
     activeWorkspacePane = .surface
     if surface == .home {
@@ -2116,21 +2163,21 @@ extension WorkspaceStore {
     if modifiers == [.command] {
       switch key {
       case "0":
-        makeSurfacePrimary(.sources)
+        openSurfaceFromShortcut(.sources)
       case "1":
-        openHome()
+        if !selectWorkspaceTabShowingSurface(.home) { openHome() }
       case "2":
-        makeSurfacePrimary(.agenda)
+        openSurfaceFromShortcut(.agenda)
       case "3":
-        makeSurfacePrimary(.files)
+        openSurfaceFromShortcut(.files)
       case "4":
-        makeSurfacePrimary(.approvals)
+        openSurfaceFromShortcut(.approvals)
       case "5":
-        makeSurfacePrimary(.meetings)
+        openSurfaceFromShortcut(.meetings)
       case "6":
-        makeSurfacePrimary(.aiChat)
+        openSurfaceFromShortcut(.aiChat)
       case "m":
-        makeSurfacePrimary(.meetings)
+        openSurfaceFromShortcut(.meetings)
       case "7":
         openDailyNote(.today)
       case "8":
@@ -2179,24 +2226,24 @@ extension WorkspaceStore {
     if modifiers == [.command, .option] {
       switch key {
       case "a":
-        openAutomations()
+        if !selectWorkspaceTabShowingSurface(.approvals, runsAndReviewPage: .workflows) { openAutomations() }
       case "v":
-        makeSurfacePrimary(.savedViews)
+        openSurfaceFromShortcut(.savedViews)
       case "c":
         guard isWorkspaceAppEnabled("canvases") else { return false }
-        makeSurfacePrimary(.canvases)
+        openSurfaceFromShortcut(.canvases)
       case "u":
         guard isWorkspaceAppEnabled("crm") else { return false }
-        makeSurfacePrimary(.people)
+        openSurfaceFromShortcut(.people)
       case "o":
         guard isWorkspaceAppEnabled("crm") else { return false }
-        makeSurfacePrimary(.companies)
+        openSurfaceFromShortcut(.companies)
       case "e":
-        makeSurfacePrimary(.externalThreads)
+        openSurfaceFromShortcut(.externalThreads)
       case "n":
-        makeSurfacePrimary(.activity)
+        openSurfaceFromShortcut(.activity)
       case "k":
-        makeSurfacePrimary(.calendar)
+        openSurfaceFromShortcut(.calendar)
       default:
         return false
       }

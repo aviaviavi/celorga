@@ -426,6 +426,42 @@ final class WorkspaceTabsTests: XCTestCase {
     XCTAssertEqual(store.selectedWorkspaceTabID, secondTabID)
   }
 
+  func testSurfaceShortcutSwitchesToTheTabAlreadyShowingIt() throws {
+    let (store, defaults, suiteName) = try makeStore()
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+
+    let agendaTabID = store.selectedWorkspaceTabID
+    XCTAssertTrue(store.handleGlobalKeyDown(keyDown("2", keyCode: 19, modifiers: [.command]), scope: .globalOnly))
+    XCTAssertEqual(store.selectedSurface, .agenda)
+
+    let filesTabID = store.newWorkspaceTab()
+    store.makeSurfacePrimary(.files)
+    XCTAssertEqual(store.workspaceTabs.count, 2)
+
+    // ⌘2 from the Files tab goes back to the Agenda tab instead of
+    // replacing Files with a second Agenda.
+    XCTAssertTrue(store.handleGlobalKeyDown(keyDown("2", keyCode: 19, modifiers: [.command]), scope: .globalOnly))
+    XCTAssertEqual(store.selectedWorkspaceTabID, agendaTabID)
+    XCTAssertEqual(store.selectedSurface, .agenda)
+    XCTAssertEqual(store.workspaceTabs.count, 2)
+
+    // Pressing it again in the Agenda tab stays put.
+    XCTAssertTrue(store.handleGlobalKeyDown(keyDown("2", keyCode: 19, modifiers: [.command]), scope: .globalOnly))
+    XCTAssertEqual(store.selectedWorkspaceTabID, agendaTabID)
+
+    // No tab shows Calendar yet, so ⌥⌘K opens it in the current tab.
+    XCTAssertTrue(store.handleGlobalKeyDown(keyDown("k", keyCode: 40, modifiers: [.command, .option]), scope: .globalOnly))
+    XCTAssertEqual(store.selectedWorkspaceTabID, agendaTabID)
+    XCTAssertEqual(store.selectedSurface, .calendar)
+
+    // Now Calendar is open in the first tab; from Files, ⌥⌘K switches to it.
+    store.selectWorkspaceTab(filesTabID)
+    XCTAssertEqual(store.selectedSurface, .files)
+    XCTAssertTrue(store.handleGlobalKeyDown(keyDown("k", keyCode: 40, modifiers: [.command, .option]), scope: .globalOnly))
+    XCTAssertEqual(store.selectedWorkspaceTabID, agendaTabID)
+    XCTAssertEqual(store.selectedSurface, .calendar)
+  }
+
   func testKeyboardShortcutsCreateSelectAndCloseTabs() throws {
     let (store, defaults, suiteName) = try makeStore()
     defer { defaults.removePersistentDomain(forName: suiteName) }
