@@ -60,10 +60,45 @@ final class ClaudeCodeRemoteTests: XCTestCase {
     XCTAssertThrowsError(try ClaudeCodeClient.managedRemoteSSHArguments(sshHost: "host; rm -rf /"))
   }
 
+  func testRemoteTurnRunsClaudeInTheRemoteCorpusAndForwardsGuidance() async throws {
+    try await assertRemoteTurnRunsClaude(launch: "direct")
+  }
+
+  /// On a Mac, Claude Code's login is in the Keychain, which an SSH session
+  /// cannot read. The adapter then runs Claude Code as a launchd job in the
+  /// logged-in desktop session and relays the turn, so no token is needed.
+  func testRemoteTurnRunsClaudeInTheDesktopSessionWhenTheKeychainIsOutOfReach() async throws {
+    let domain = "gui/\(getuid())"
+    try XCTSkipUnless(Self.launchctl(["print", domain]).status == 0, "no desktop session on this machine")
+    try await assertRemoteTurnRunsClaude(launch: "desktop")
+    XCTAssertFalse(
+      Self.launchctl(["print", domain]).output.contains("org.celorga.claude-remote."),
+      "the one-off job is removed when the turn ends"
+    )
+  }
+
+  private static func launchctl(_ arguments: [String]) -> (status: Int32, output: String) {
+    let process = Process()
+    let output = Pipe()
+    process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+    process.arguments = arguments
+    process.standardOutput = output
+    process.standardError = Pipe()
+    do {
+      try process.run()
+    } catch {
+      return (-1, "")
+    }
+    let data = output.fileHandleForReading.readDataToEndOfFile()
+    process.waitUntilExit()
+    return (process.terminationStatus, String(decoding: data, as: UTF8.self))
+  }
+
   /// A fake `ssh` runs the remote command locally with a separate HOME whose
   /// `~/.local/bin/claude` is a fake Claude Code. This exercises the real
   /// remote command line, the Python adapter, and guidance forwarding.
-  func testRemoteTurnRunsClaudeInTheRemoteCorpusAndForwardsGuidance() async throws {
+  /// `launch` is the adapter's `CELORGA_CLAUDE_REMOTE_LAUNCH` mode.
+  private func assertRemoteTurnRunsClaude(launch: String) async throws {
     let root = FileManager.default.temporaryDirectory
       .appendingPathComponent("celorga-claude-remote-\(UUID().uuidString)", isDirectory: true)
     let remoteHome = root.appendingPathComponent("home", isDirectory: true)
@@ -74,7 +109,8 @@ final class ClaudeCodeRemoteTests: XCTestCase {
       try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     }
     defer { try? FileManager.default.removeItem(at: root) }
-    let log = root.appendingPathComponent("claude.log")
+    // The fake Claude Code logs under its HOME, which both launch modes pass on.
+    let log = remoteHome.appendingPathComponent("claude.log")
     let sshLog = root.appendingPathComponent("ssh.log")
 
     let fakeSSH = root.appendingPathComponent("ssh")
@@ -87,7 +123,7 @@ final class ClaudeCodeRemoteTests: XCTestCase {
     let fakeClaude = remoteBin.appendingPathComponent("claude")
     try """
     #!/bin/sh
-    log="$CELORGA_TEST_CLAUDE_LOG"
+    log="$HOME/claude.log"
     printf 'cwd=%s\\n' "$(pwd -P)" > "$log"
     while [ $# -gt 0 ]; do
       case "$1" in
@@ -118,7 +154,7 @@ final class ClaudeCodeRemoteTests: XCTestCase {
         "PATH": "/usr/bin:/bin",
         "CELORGA_TEST_SSH_LOG": sshLog.path,
         "CELORGA_TEST_REMOTE_HOME": remoteHome.path,
-        "CELORGA_TEST_CLAUDE_LOG": log.path
+        "CELORGA_CLAUDE_REMOTE_LAUNCH": launch
       ]
     ) { _, _ in }
 

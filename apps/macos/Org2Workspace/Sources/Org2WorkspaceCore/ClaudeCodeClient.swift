@@ -628,16 +628,27 @@ public actor ClaudeCodeClient {
   /// Code in the corpus, and then forwards every further input line (guidance
   /// typed while the turn runs) to Claude Code's input until Celorga closes
   /// it. Output goes straight back over SSH.
+  ///
+  /// On a Mac, Claude Code keeps its login in the Keychain, which an SSH
+  /// session cannot read. When the Keychain is out of reach and the user is
+  /// logged in at that Mac, the adapter starts Claude Code as a one-off
+  /// launchd job in the desktop session and relays its input and output, so
+  /// the existing login works and no token has to be stored for SSH.
+  /// `CELORGA_CLAUDE_REMOTE_LAUNCH=direct` or `=desktop` in the remote
+  /// environment forces one or the other.
   nonisolated static let managedRemotePythonBootstrap = #"""
 import base64
 import json
 import os
+import plistlib
 import shutil
 import signal
 import subprocess
 import sys
 import tempfile
 import threading
+import time
+import uuid
 
 stdin = sys.stdin.buffer
 header = stdin.readline()
@@ -660,6 +671,71 @@ if not claude:
 if not claude:
     sys.stderr.write("Claude Code (claude) was not found on the remote PATH.\n")
     sys.exit(127)
+
+def succeeds(command):
+    try:
+        return subprocess.call(command, stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) == 0
+    except OSError:
+        return False
+
+def desktop_session():
+    # On a Mac, Claude Code keeps its login in the Keychain, and an SSH session
+    # cannot read the Keychain. The logged-in desktop session can, so the turn
+    # runs there. Returns that session's launchd domain, or None to start
+    # Claude Code directly.
+    if sys.platform != "darwin":
+        return None
+    launch = os.environ.get("CELORGA_CLAUDE_REMOTE_LAUNCH", "")
+    if launch == "direct":
+        return None
+    if launch != "desktop":
+        # A login supplied through the environment does not need the Keychain.
+        for name in ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN",
+                     "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"):
+            if os.environ.get(name):
+                return None
+        if succeeds(["/usr/bin/security", "show-keychain-info"]):
+            return None
+    domain = "gui/%d" % os.getuid()
+    if not succeeds(["/bin/launchctl", "print", domain]):
+        sys.stderr.write("Claude Code's login is in this Mac's Keychain, which a remote session "
+                         "can use only while you are logged in at the Mac.\n")
+        return None
+    return domain
+
+# Runs as the launchd job. Claude Code gets an ordinary pipe as its input:
+# reading a named pipe directly, it does not notice the end of the input.
+desktop_relay = r'''
+import os, subprocess, sys, threading
+root, job = sys.argv[1], sys.argv[2]
+source = open(os.path.join(root, "in"), "rb", buffering=0)
+out = os.open(os.path.join(root, "out"), os.O_WRONLY)
+err = os.open(os.path.join(root, "err"), os.O_WRONLY)
+process = subprocess.Popen(sys.argv[3:], stdin=subprocess.PIPE, stdout=out, stderr=err)
+os.close(out)
+os.close(err)
+def record(name, value):
+    path = os.path.join(root, name)
+    with open(path + ".tmp", "w") as handle:
+        handle.write("%d" % value)
+    os.rename(path + ".tmp", path)
+record("pid", process.pid)
+def pump():
+    try:
+        for chunk in iter(lambda: source.read(65536), b""):
+            process.stdin.write(chunk)
+            process.stdin.flush()
+        process.stdin.close()
+    except (OSError, ValueError):
+        pass
+threading.Thread(target=pump, daemon=True).start()
+code = process.wait()
+try:
+    record("status", 128 - code if code < 0 else code)
+finally:
+    os.execv("/bin/launchctl", ["launchctl", "bootout", job])
+'''
 
 root = tempfile.mkdtemp(prefix="celorga-claude-")
 status = 1
@@ -704,37 +780,176 @@ try:
             value = attachment_dir
         arguments.append(value)
 
-    process = subprocess.Popen([claude] + arguments, cwd=workspace, stdin=subprocess.PIPE)
+    first = (json.dumps({"type": "user", "message": {"role": "user", "content": message}}) + "\n").encode("utf-8")
 
-    def forward(signum, _frame):
-        if process.poll() is None:
-            process.send_signal(signum)
-    signal.signal(signal.SIGINT, forward)
-    signal.signal(signal.SIGTERM, forward)
-    signal.signal(signal.SIGHUP, forward)
-
-    def send(data):
-        try:
-            process.stdin.write(data)
-            process.stdin.flush()
-            return True
-        except (BrokenPipeError, OSError, ValueError):
-            return False
-
-    def pump():
-        first = json.dumps({"type": "user", "message": {"role": "user", "content": message}}) + "\n"
-        if send(first.encode("utf-8")):
+    def pump(send, close):
+        # The request, then every further input line (guidance) until Celorga
+        # closes the input.
+        if send(first):
             for line in iter(stdin.readline, b""):
                 if not send(line):
                     break
-        try:
-            process.stdin.close()
-        except (BrokenPipeError, OSError, ValueError):
-            pass
+        close()
 
-    threading.Thread(target=pump, daemon=True).start()
-    code = process.wait()
-    status = 128 - code if code < 0 else code
+    def forward_signals(deliver):
+        for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            signal.signal(number, lambda signum, _frame: deliver(signum))
+
+    def run_directly():
+        process = subprocess.Popen([claude] + arguments, cwd=workspace, stdin=subprocess.PIPE)
+
+        def deliver(signum):
+            if process.poll() is None:
+                process.send_signal(signum)
+        forward_signals(deliver)
+
+        def send(data):
+            try:
+                process.stdin.write(data)
+                process.stdin.flush()
+                return True
+            except (BrokenPipeError, OSError, ValueError):
+                return False
+
+        def close():
+            try:
+                process.stdin.close()
+            except (BrokenPipeError, OSError, ValueError):
+                pass
+
+        threading.Thread(target=pump, args=(send, close), daemon=True).start()
+        code = process.wait()
+        return 128 - code if code < 0 else code
+
+    def run_in_desktop_session(domain):
+        # A one-off launchd job in the desktop session runs Claude Code with
+        # its output and errors on named pipes in the private temporary
+        # directory; this process relays them over SSH.
+        label = "org.celorga.claude-remote.%s" % uuid.uuid4().hex
+        pipes = [os.path.join(root, name) for name in ("in", "out", "err")]
+        for path in pipes:
+            os.mkfifo(path, 0o600)
+        pid_path = os.path.join(root, "pid")
+        status_path = os.path.join(root, "status")
+        environment = {}
+        for name in ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE"):
+            if os.environ.get(name):
+                environment[name] = os.environ[name]
+        job_path = os.path.join(root, "job.plist")
+        with open(job_path, "wb") as handle:
+            plistlib.dump({
+                "Label": label,
+                "ProgramArguments": [sys.executable, "-c", desktop_relay, root, "%s/%s" % (domain, label), claude] + arguments,
+                "WorkingDirectory": workspace,
+                "EnvironmentVariables": environment,
+                "RunAtLoad": True,
+                "ProcessType": "Interactive",
+            }, handle)
+        os.chmod(job_path, 0o600)
+        loaded = subprocess.run(["/bin/launchctl", "bootstrap", domain, job_path], stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        if loaded.returncode != 0:
+            sys.stderr.write("Could not start Claude Code in the desktop session: %s\n"
+                             % loaded.stdout.decode("utf-8", "replace").strip())
+            return 69
+        def child():
+            for _ in range(100):
+                try:
+                    with open(pid_path) as handle:
+                        return int(handle.read().strip())
+                except (OSError, ValueError):
+                    time.sleep(0.05)
+            return None
+
+        def deliver(signum):
+            pid = child()
+            if pid:
+                try:
+                    os.kill(pid, signum)
+                except OSError:
+                    pass
+
+        try:
+            forward_signals(deliver)
+            # Opening a pipe waits for the job to open its end. If the job
+            # never does, open both ends here so this process can report it.
+            abandoned = []
+            def abandon():
+                for path in pipes:
+                    abandoned.append(os.open(path, os.O_RDWR | os.O_NONBLOCK))
+            watchdog = threading.Timer(30, abandon)
+            watchdog.daemon = True
+            watchdog.start()
+            to_claude = os.open(pipes[0], os.O_WRONLY)
+            from_claude = os.open(pipes[1], os.O_RDONLY)
+            errors = os.open(pipes[2], os.O_RDONLY)
+            watchdog.cancel()
+            if abandoned:
+                sys.stderr.write("Claude Code did not start in the desktop session.\n")
+                return 69
+
+            def send(data):
+                try:
+                    while data:
+                        data = data[os.write(to_claude, data):]
+                    return True
+                except OSError:
+                    return False
+
+            def close():
+                try:
+                    os.close(to_claude)
+                except OSError:
+                    pass
+
+            def relay(source, target):
+                while True:
+                    try:
+                        chunk = os.read(source, 65536)
+                    except OSError:
+                        break
+                    if not chunk:
+                        break
+                    try:
+                        target.write(chunk)
+                        target.flush()
+                    except (BrokenPipeError, OSError, ValueError):
+                        # Celorga went away: stop Claude Code as a closed
+                        # output would have.
+                        deliver(signal.SIGTERM)
+                        break
+                os.close(source)
+
+            threading.Thread(target=pump, args=(send, close), daemon=True).start()
+            relays = [threading.Thread(target=relay, args=(from_claude, sys.stdout.buffer), daemon=True),
+                      threading.Thread(target=relay, args=(errors, sys.stderr.buffer), daemon=True)]
+            for thread in relays:
+                thread.start()
+            # Claude Code has finished once the job records its exit status.
+            # Do not wait on the pipes alone: a process it left running can
+            # keep them open.
+            code = None
+            deadline = None
+            while code is None:
+                try:
+                    with open(status_path) as handle:
+                        code = int(handle.read().strip())
+                except (OSError, ValueError):
+                    if not any(thread.is_alive() for thread in relays):
+                        if deadline is None:
+                            deadline = time.time() + 10
+                        elif time.time() > deadline:
+                            code = 1
+                    time.sleep(0.05)
+            for thread in relays:
+                thread.join(2)
+            return code
+        finally:
+            subprocess.call(["/bin/launchctl", "bootout", "%s/%s" % (domain, label)], stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    domain = desktop_session()
+    status = run_in_desktop_session(domain) if domain else run_directly()
 finally:
     shutil.rmtree(root, ignore_errors=True)
 sys.stdout.flush()
