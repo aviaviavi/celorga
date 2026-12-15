@@ -714,9 +714,42 @@ function renderList(node: ListNode): string {
   ].join("\n");
 }
 
-function renderTable(node: TableNode): string {
+// Short tables keep natural-width =l= columns. When the cells add up to more
+// than fits on a slide, the table becomes a full-width =tabularx=: short
+// columns stay =l= and long ones become wrapping =X= columns, so long text
+// stays on the slide. =#+ATTR_LATEX: :align SPEC= overrides the column spec
+// of a plain =tabular=, as in Org.
+const TABLE_NATURAL_WIDTH_CHARACTERS = 60;
+const TABLE_SHORT_COLUMN_CHARACTERS = 16;
+
+type TableLayout = { environment: "tabular" | "tabularx"; spec: string };
+
+function tableLayout(rows: Array<{ cells: string[] }>, columnCount: number, latexAttributes?: string): TableLayout {
+  const align = /(?:^|\s):align\s+(.+?)(?=\s+:[A-Za-z-]+(?:\s|$)|\s*$)/i.exec(String(latexAttributes || ""))?.[1];
+  if (align) return { environment: "tabular", spec: align };
+  const widths = Array.from({ length: columnCount }, (_, index) =>
+    Math.max(1, ...rows.map((row) => (row.cells[index] || "").trim().length)),
+  );
+  const total = widths.reduce((sum, width) => sum + width, 0);
+  if (total <= TABLE_NATURAL_WIDTH_CHARACTERS) return { environment: "tabular", spec: "l".repeat(columnCount) };
+  const longest = Math.max(...widths);
+  const spec = widths
+    .map((width) =>
+      width > TABLE_SHORT_COLUMN_CHARACTERS || width === longest ? ">{\\raggedright\\arraybackslash}X" : "l",
+    )
+    .join("");
+  return { environment: "tabularx", spec };
+}
+
+function tableLatexAttributes(node: TableNode): string | undefined {
+  const keyword = (node.affiliatedKeywords ?? []).find((candidate) => candidate.keyRaw.trim().toUpperCase() === "ATTR_LATEX");
+  return keyword?.valueRaw.trim();
+}
+
+function renderTable(node: TableNode, latexAttributes?: string): string {
   const rows = node.rows.filter((row) => row.type === "TableRow");
   const columnCount = Math.max(1, ...rows.map((row) => row.cells.length));
+  const layout = tableLayout(rows, columnCount, tableLatexAttributes(node) ?? latexAttributes);
   const renderedRows: string[] = [];
   for (const row of node.rows) {
     if (row.type === "TableHline") {
@@ -731,9 +764,11 @@ function renderTable(node: TableNode): string {
   }
   return [
     "\\begin{center}",
-    `\\begin{tabular}{${"l".repeat(columnCount)}}`,
+    layout.environment === "tabularx"
+      ? `\\begin{tabularx}{\\linewidth}{${layout.spec}}`
+      : `\\begin{tabular}{${layout.spec}}`,
     ...renderedRows,
-    "\\end{tabular}",
+    `\\end{${layout.environment}}`,
     "\\end{center}",
   ].join("\n");
 }
@@ -811,7 +846,7 @@ function renderAstNode(node: Node, latexAttributes?: string): string {
   if (node.type === "FootnoteDefinition") {
     return `\\hypertarget{fn-${escapeLatexUrl(node.labelRaw)}}{}\\textsuperscript{${escapeLatexText(node.labelRaw)}} ${renderInlines(node.children)}`;
   }
-  if (node.type === "Table") return renderTable(node);
+  if (node.type === "Table") return renderTable(node, latexAttributes);
   if (node.type === "KeywordLine") return renderKeyword(node);
   if (node.type === "Text") return renderText(node.value);
   if (node.type === "Headline") return renderAstNodes(node.children);
@@ -979,6 +1014,8 @@ export function renderPresentationToBeamer(doc: DocumentNode): BeamerRenderResul
     "\\usepackage[utf8]{inputenc}",
     "\\usepackage[T1]{fontenc}",
     "\\usepackage{graphicx}",
+    "\\usepackage{array}",
+    "\\usepackage{tabularx}",
     "\\usepackage[normalem]{ulem}",
     "\\usepackage{amsmath}",
     "\\usepackage{amssymb}",

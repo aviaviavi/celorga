@@ -179,4 +179,29 @@ assert.equal(
   assert.deepEqual(customTags.sections[0].slides.map((slide) => slide.title[0]?.value), ["Public", "Plain"]);
 }
 
+// Tables whose cells don't fit on a slide become a full-width tabularx with
+// wrapping X columns for long text; short tables keep l columns; :align
+// overrides either.
+{
+  const long = "A long roadmap cell that explains a quarter of work in a full sentence";
+  const wide = renderPresentationToBeamer(parseOrgToCanonicalAst(
+    `* S\n** Plan\n| Quarter | Work |\n|-+-|\n| Q1 | ${long} |\n`,
+  ));
+  assert.ok(wide.tex.includes("\\usepackage{tabularx}"));
+  assert.ok(
+    wide.tex.includes("\\begin{tabularx}{\\linewidth}{l>{\\raggedright\\arraybackslash}X}"),
+    "short columns keep natural width; the long column wraps",
+  );
+  assert.ok(wide.tex.includes("\\end{tabularx}"));
+
+  const aligned = renderPresentationToBeamer(parseOrgToCanonicalAst(
+    `* S\n** Plan\n#+ATTR_LATEX: :align l p{6cm}\n| Quarter | Work |\n| Q1 | ${long} |\n`,
+  ));
+  assert.ok(aligned.tex.includes("\\begin{tabular}{l p{6cm}}"));
+  const alignedThenOther = renderPresentationToBeamer(parseOrgToCanonicalAst(
+    `* S\n** Plan\n#+ATTR_LATEX: :align |l|p{6cm}| :width 0.8\\linewidth\n| Quarter | Work |\n| Q1 | ${long} |\n`,
+  ));
+  assert.ok(alignedThenOther.tex.includes("\\begin{tabular}{|l|p{6cm}|}"));
+}
+
 console.log("presentation beamer tests passed");
