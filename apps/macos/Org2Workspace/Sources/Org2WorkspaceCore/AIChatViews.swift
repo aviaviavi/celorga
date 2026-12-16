@@ -3597,8 +3597,8 @@ struct AIChatComposerView: View {
         let routing = destinationRouting(for: presentation.userText)
         if routing.destinationIDs.contains(where: { $0 != store.selectedAIChatDestination.id }) {
           Label(
-            "Forks into a shared room · \(routing.summary)",
-            systemImage: "arrow.triangle.branch"
+            "Adds to this chat · \(routing.summary)",
+            systemImage: "person.badge.plus"
           )
           .font(.caption.weight(.medium))
           .foregroundStyle(Color.accentColor)

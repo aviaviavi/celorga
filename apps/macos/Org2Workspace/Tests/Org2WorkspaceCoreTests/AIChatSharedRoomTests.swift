@@ -357,7 +357,7 @@ final class AIChatSharedRoomTests: XCTestCase {
   }
 
   @MainActor
-  func testMentioningAnotherHarnessForksSingleAgentThreadIntoSharedRoom() async throws {
+  func testMentioningAnotherHarnessBringsItIntoTheSameThread() async throws {
     let root = FileManager.default.temporaryDirectory
       .appendingPathComponent("org2-mention-fork-\(UUID().uuidString)", isDirectory: true)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -385,13 +385,14 @@ final class AIChatSharedRoomTests: XCTestCase {
 
     await store.sendAIChatMessage(text: "@Codex review this conversation")
 
+    // The user keeps one thread: Codex joins it in place.
     let destinationID = try XCTUnwrap(store.selectedAIChatThreadID)
-    XCTAssertNotEqual(destinationID, sourceID)
-    let source = try XCTUnwrap(store.aiChatThreads.first(where: { $0.id == sourceID }))
+    XCTAssertEqual(destinationID, sourceID)
+    XCTAssertEqual(store.aiChatThreads.count, 1)
     let destination = try XCTUnwrap(store.aiChatThreads.first(where: { $0.id == destinationID }))
-    XCTAssertFalse(source.isSharedRoom)
-    XCTAssertEqual(source.messages.map(\.content), ["Start with OpenClaw", "OpenClaw answer"])
     XCTAssertTrue(destination.isSharedRoom)
+    XCTAssertEqual(destination.destinationID, AIChatDestinationConfiguration.openClawID)
+    XCTAssertEqual(destination.roomDefaultDestinationID, AIChatDestinationConfiguration.openClawID)
     XCTAssertEqual(destination.messages.filter { !$0.isRoomDispatchCopy }.map(\.content), [
       "Start with OpenClaw",
       "OpenClaw answer",
@@ -406,7 +407,7 @@ final class AIChatSharedRoomTests: XCTestCase {
   }
 
   @MainActor
-  func testRemoteMentionInAColdThreadReturnsTheForkedSharedRoom() async throws {
+  func testRemoteMentionInAColdThreadBringsTheAgentIntoThatThread() async throws {
     let root = FileManager.default.temporaryDirectory
       .appendingPathComponent("org2-cold-mention-fork-\(UUID().uuidString)", isDirectory: true)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -452,7 +453,7 @@ final class AIChatSharedRoomTests: XCTestCase {
     )
 
     let roomID = try XCTUnwrap(destinationID)
-    XCTAssertNotEqual(roomID, cold.id, "The phone must be sent to the shared room it forked into")
+    XCTAssertEqual(roomID, cold.id, "The phone stays in the thread it sent from")
     let room = try XCTUnwrap(store.aiChatThreads.first(where: { $0.id == roomID }))
     XCTAssertTrue(room.isSharedRoom)
     XCTAssertEqual(room.messages.first?.content, "Start with OpenClaw")
@@ -1090,17 +1091,14 @@ final class AIChatSharedRoomTests: XCTestCase {
     store.cacheAIChatComposerDraft("")
     store.submitAIChatComposerInput(text: text)
 
-    let forkID = try XCTUnwrap(store.selectedAIChatThreadID)
-    XCTAssertNotEqual(forkID, sourceID)
+    // Codex joins this thread in place; its composer clears like any send.
+    let threadID = try XCTUnwrap(store.selectedAIChatThreadID)
+    XCTAssertEqual(threadID, sourceID)
     XCTAssertEqual(store.aiChatDraft, "")
     try await waitForCondition {
-      store.aiChatThreads.first(where: { $0.id == forkID })?.messages.last?.content == "Codex joined"
+      store.aiChatThreads.first(where: { $0.id == threadID })?.messages.last?.content == "Codex joined"
     }
-
-    store.selectAIChatThread(sourceID)
     XCTAssertEqual(store.aiChatDraft, "")
     XCTAssertEqual(store.currentAIChatDraftForSelectedThread(), "")
-    store.selectAIChatThread(forkID)
-    XCTAssertEqual(store.aiChatDraft, "")
   }
 }

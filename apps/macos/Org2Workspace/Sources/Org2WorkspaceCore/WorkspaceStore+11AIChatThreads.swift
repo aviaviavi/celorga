@@ -1125,52 +1125,43 @@ extension WorkspaceStore {
       .contains(where: { $0 != source.destinationID })
   }
 
+  /// Lets a single-agent chat hold more agents, in place, so adding one never
+  /// leaves the user with a second thread: the chat keeps its ID, messages,
+  /// title, project memberships, and its agent's session, and that agent
+  /// stays the default responder. Returns the converted chat, or nil when it
+  /// is not loaded or already holds more than one agent.
+  @discardableResult
+  func convertAIChatThreadToSharedRoomInPlace(
+    _ id: UUID,
+    addingDestinationIDs: [String] = []
+  ) -> AIChatThread? {
+    guard !unloadedAIChatThreadIDs.contains(id),
+          let index = aiChatThreads.firstIndex(where: { $0.id == id }),
+          !aiChatThreads[index].isSharedRoom
+    else { return nil }
+    let converted = aiChatThreads[index].convertedToSharedRoom(addingDestinationIDs: addingDestinationIDs)
+    aiChatThreads[index] = converted
+    persistAIChatTranscript()
+    return converted
+  }
+
   /// For a background post that asks other agents for a turn in a
-  /// single-agent chat: forks the chat into a shared room with its agent
-  /// and the requested ones, as a person's @mention would, and returns the
-  /// room's messages with the post and the turn requests appended. The
-  /// caller saves them and enqueues the dispatch IDs. Returns nil, and forks
-  /// nothing, when no requested name is an enabled agent other than the
-  /// chat's own. The chat the user is reading stays selected.
+  /// single-agent chat: brings the requested agents into this chat, in
+  /// place, as a person's @mention does, and returns the converted chat.
+  /// Returns nil, and changes nothing, when no requested name is an enabled
+  /// agent other than the chat's own.
   func sharedRoomForAIChatAgentTurnRequest(
     from source: AIChatThread,
-    message: AIChatMessage,
-    requesterLabel: String,
     responderTokens: [String]
-  ) -> (roomID: UUID, messages: [AIChatMessage], dispatchIDs: [UUID])? {
+  ) -> AIChatThread? {
     guard !source.isSharedRoom else { return nil }
     let resolved = AIChatAgentTurnRequests.resolveResponderTokens(
       responderTokens,
       roomDestinationIDs: [source.destinationID],
       destinations: enabledAIChatDestinations
     )
-    guard resolved.destinationIDs.contains(where: { $0 != source.destinationID }),
-          let roomID = forkHydratedAIChatThread(
-            source.id,
-            selectsThread: false,
-            asSharedRoom: true
-          ),
-          let room = aiChatThreads.first(where: { $0.id == roomID })
-    else { return nil }
-    let post = AIChatMessage(
-      role: .assistant,
-      content: message.content,
-      createdAt: message.createdAt,
-      authorRuntime: message.authorRuntime,
-      authorLabel: message.authorLabel,
-      authorAgentRef: message.authorAgentRef,
-      source: message.source,
-      provenance: message.provenance
-    )
-    let requested = appendingAIChatAgentTurnRequests(
-      to: room.messages + [post],
-      in: room,
-      from: post,
-      requesterLabel: requesterLabel,
-      requesterDestinationID: nil,
-      responderTokens: responderTokens
-    )
-    return (roomID, requested.messages, requested.dispatchIDs)
+    guard resolved.destinationIDs.contains(where: { $0 != source.destinationID }) else { return nil }
+    return convertAIChatThreadToSharedRoomInPlace(source.id)
   }
 
   func aiChatDestinationThreadID(
@@ -1187,21 +1178,13 @@ extension WorkspaceStore {
       text,
       destinations: enabledAIChatDestinations
     )
-    let forkedID = forkHydratedAIChatThread(
+    // The @mentioned agent joins this chat in place; the user keeps one
+    // thread. (A chat that is not loaded stays as it is.)
+    convertAIChatThreadToSharedRoomInPlace(
       sourceThreadID,
-      selectsThread: selectsFork,
-      asSharedRoom: true
-    ) ?? sourceThreadID
-    guard forkedID != sourceThreadID,
-          let index = aiChatThreads.firstIndex(where: { $0.id == forkedID })
-    else { return forkedID }
-    let participants = ([source.destinationID] + routing.destinationIDs).reduce(into: [String]()) {
-      if !$0.contains($1) { $0.append($1) }
-    }
-    aiChatThreads[index] = aiChatThreads[index]
-      .replacingAIChatMetadata(roomDestinationIDs: participants)
-    persistAIChatTranscript()
-    return forkedID
+      addingDestinationIDs: routing.destinationIDs
+    )
+    return sourceThreadID
   }
 
   @discardableResult

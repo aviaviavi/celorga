@@ -472,7 +472,7 @@ final class CodexAppServerClientTests: XCTestCase {
       XCTAssertTrue(prompt.contains("Shared room: @mention it in your reply"))
       // Pull the agent into this conversation, not an unrelated old thread.
       XCTAssertTrue(prompt.contains("never message it in an unrelated older thread"))
-      XCTAssertTrue(prompt.contains("continues the conversation in a new shared room"))
+      XCTAssertTrue(prompt.contains("--request-turn @AGENT --apply= brings it into this same chat"))
       XCTAssertTrue(prompt.contains("celorga thread create --destination @AGENT"))
       XCTAssertTrue(prompt.contains("--request-turn @AGENT"))
       XCTAssertTrue(prompt.contains("celorga thread send THREAD_ID"))

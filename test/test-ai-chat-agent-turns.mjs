@@ -65,7 +65,7 @@ try {
 
   const help = runCLI("thread", "post", "--help");
   assert.equal(help.status, 0, help.stderr);
-  assert.match(help.stdout, /In a single-agent chat, Celorga continues the chat in a new shared room/);
+  assert.match(help.stdout, /In a single-agent chat, the requested agents join the same chat/);
   assert.match(help.stdout, /Queuing a turn request does not confirm a started turn/);
 
   const messageOnly = runCLI("thread", "post", singleID, "--message", "FYI", "--author", "Worker");
@@ -135,7 +135,7 @@ try {
     "--request-turn", "codex",
   );
   assert.equal(single.status, 0, single.stderr);
-  assert.match(single.stdout, /continues it in a new shared room with @codex/);
+  assert.match(single.stdout, /@codex joins this chat \(same thread ID\)/);
 
   for (const request of [["--request-turn"], ["--request-turn="], ["--request-turn", "@"]]) {
     const invalid = runCLI("thread", "post", roomID, "--message", "FYI", "--author", "Worker", ...request);

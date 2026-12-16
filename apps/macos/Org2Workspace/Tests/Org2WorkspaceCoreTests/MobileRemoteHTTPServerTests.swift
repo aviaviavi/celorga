@@ -632,7 +632,7 @@ final class MobileRemoteHTTPServerTests: XCTestCase {
   }
 
   @MainActor
-  func testRemoteCrossAgentMentionReturnsForkWithoutChangingMacSelection() throws {
+  func testRemoteCrossAgentMentionJoinsTheThreadWithoutChangingMacSelection() throws {
     let suiteName = "MobileRemoteHTTPServerTests.MentionFork.\(UUID().uuidString)"
     let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
     defer { defaults.removePersistentDomain(forName: suiteName) }
@@ -652,7 +652,7 @@ final class MobileRemoteHTTPServerTests: XCTestCase {
       threadID: remoteID
     ))
 
-    XCTAssertNotEqual(destinationID, remoteID)
+    XCTAssertEqual(destinationID, remoteID, "Codex joins the phone's thread in place")
     XCTAssertEqual(store.selectedAIChatThreadID, selectedID)
     XCTAssertTrue(store.aiChatThreads.first(where: { $0.id == destinationID })?.isSharedRoom == true)
     XCTAssertEqual(

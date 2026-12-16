@@ -49,9 +49,8 @@ export interface QueueAIChatInboxMessageResult {
   file: string;
   message: AIChatInboxMessage;
   /**
-   * A turn request in a single-agent chat: Celorga continues the chat in a
-   * new shared room with its agent and the requested ones, and links the
-   * room from this chat.
+   * A turn request in a single-agent chat: Celorga adds the requested agents
+   * to this chat, in place, so it holds both agents under the same thread ID.
    */
   continuesInSharedRoom?: boolean;
 }
@@ -165,9 +164,8 @@ export function queueAIChatInboxMessage(
       throw new Error("thread has no valid single-agent destination; choose a configured agent in Celorga before thread send. No message was queued.");
     }
   }
-  // A single-agent chat cannot hold a second agent. Celorga brings the
-  // requested agents in the way a person's @mention does: it continues the
-  // chat in a new shared room with both agents and links the room here.
+  // Celorga brings the requested agents into a single-agent chat the way a
+  // person's @mention does: they join this chat, which keeps its thread ID.
   const continuesInSharedRoom = requestedResponders.length > 0 && thread.isSharedRoom !== true;
   const turnStatus = options.send || requestedResponders.length > 0 ? "unconfirmed" : "not-requested";
   const message: AIChatInboxMessage = {

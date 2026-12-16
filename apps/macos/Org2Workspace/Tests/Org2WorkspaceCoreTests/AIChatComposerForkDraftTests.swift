@@ -140,13 +140,11 @@ final class AIChatComposerForkDraftTests: XCTestCase {
     textView.keyDown(with: returnKey)
     try await pump(host)
 
-    let forkID = try XCTUnwrap(store.selectedAIChatThreadID)
-    XCTAssertNotEqual(forkID, sourceID)
+    // Codex joins this thread in place, even mid-turn; the user keeps one thread.
+    XCTAssertEqual(store.selectedAIChatThreadID, sourceID)
+    XCTAssertEqual(store.aiChatThreads.count, 1)
+    XCTAssertEqual(store.aiChatThreads.first?.isSharedRoom, true)
     XCTAssertEqual(textView.string, "")
-
-    store.selectAIChatThread(sourceID)
-    try await pump(host)
     XCTAssertEqual(store.aiChatDraft, "")
-    XCTAssertEqual(textView.string, "", "source composer should be empty after the fork send")
   }
 }

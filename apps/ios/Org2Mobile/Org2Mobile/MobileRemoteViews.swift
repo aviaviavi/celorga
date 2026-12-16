@@ -1959,7 +1959,7 @@ struct MobileRemoteThreadView: View {
       }
 
       if mentionForksIntoSharedRoom {
-        Label("Sends in a new shared room", systemImage: "arrow.triangle.branch")
+        Label("Adds to this chat", systemImage: "person.badge.plus")
           .font(.caption.weight(.medium))
           .foregroundStyle(Color.accentColor)
           .frame(maxWidth: .infinity, alignment: .leading)

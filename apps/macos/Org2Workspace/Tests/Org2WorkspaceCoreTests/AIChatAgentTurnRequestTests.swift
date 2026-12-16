@@ -425,12 +425,11 @@ final class AIChatAgentTurnRequestTests: XCTestCase {
     XCTAssertEqual(afterRetry, ["openClaw"])
   }
 
-  /// An agent in a single-agent chat asks another agent to join. The
-  /// conversation continues in a shared room with both agents, the way a
-  /// person's @mention forks it, instead of the agent having to find some
-  /// older thread of the other agent's.
+  /// An agent in a single-agent chat asks another agent to join. The agent
+  /// joins this chat, in place, the way a person's @mention brings it in:
+  /// the user keeps one thread, with the same ID, messages, and agent.
   @MainActor
-  func testBackgroundPostInASingleAgentChatBringsTheAgentInThroughASharedRoom() async throws {
+  func testBackgroundPostInASingleAgentChatBringsTheAgentIntoTheSameChat() async throws {
     let root = try makeRoot()
     let recorder = AgentTurnRecorder()
     let store = try makeStore(
@@ -442,6 +441,7 @@ final class AIChatAgentTurnRequestTests: XCTestCase {
     let single = store.createAIChatThread(title: "Downloader counts", statusText: "", runtime: .codex)
     XCTAssertFalse(single.isSharedRoom)
     XCTAssertEqual(single.destinationID, codex)
+    let threadCount = store.aiChatThreads.count
     let inbox = root
       .appendingPathComponent(".org2", isDirectory: true)
       .appendingPathComponent("ai-chat-inbox", isDirectory: true)
@@ -463,47 +463,82 @@ final class AIChatAgentTurnRequestTests: XCTestCase {
     let requestID = UUID()
     try post(requestID, responders: ["@openclaw"])
     await store.drainAIChatInbox()
-    let room = try XCTUnwrap(store.aiChatThreads.first { $0.isSharedRoom })
-    try await waitUntil { !store.isAIChatThreadRunning(room.id) }
+    try await waitUntil { !store.isAIChatThreadRunning(single.id) }
 
     let calls = await recorder.calls
     XCTAssertEqual(calls, ["openClaw"])
     let prompts = await recorder.prompts
     XCTAssertTrue(prompts[0].contains("How many unique downloaders"), prompts[0])
 
-    let joined = try XCTUnwrap(store.aiChatThreads.first { $0.id == room.id })
+    XCTAssertEqual(store.aiChatThreads.count, threadCount, "no second thread")
+    let joined = try XCTUnwrap(store.aiChatThreads.first { $0.id == single.id })
+    XCTAssertTrue(joined.isSharedRoom)
+    XCTAssertEqual(joined.title, "Downloader counts")
+    XCTAssertEqual(joined.destinationID, codex)
+    XCTAssertEqual(joined.sessionKey, single.sessionKey, "the original agent keeps its session")
     XCTAssertEqual(Set(joined.roomDestinationIDs), [codex, openClaw])
     XCTAssertEqual(joined.roomDefaultDestinationID, codex)
+    XCTAssertTrue(joined.messages.contains { $0.id == requestID })
     XCTAssertEqual(
       joined.messages.last { $0.role == .assistant }?.content,
       "The S3 export has 42 unique downloaders."
     )
-    XCTAssertTrue(joined.messages.contains {
-      $0.role == .assistant && $0.content.contains("How many unique downloaders")
+    XCTAssertFalse(joined.messages.contains {
+      $0.role == .system && $0.content.contains("shared room")
     })
-
-    let original = try XCTUnwrap(store.aiChatThreads.first { $0.id == single.id })
-    XCTAssertFalse(original.isSharedRoom)
-    XCTAssertTrue(original.messages.contains { $0.id == requestID })
-    let notice = try XCTUnwrap(original.messages.last { $0.role == .system })
-    XCTAssertTrue(notice.content.contains(room.id.uuidString.lowercased()), notice.content)
-    XCTAssertTrue(notice.content.contains("brought OpenClaw"), notice.content)
     XCTAssertEqual(store.selectedAIChatThreadID, single.id, "the reader stays where they were")
 
-    // Redelivering the same envelope forks nothing and runs nothing again.
+    // Redelivering the same envelope runs nothing again.
     try post(requestID, responders: ["@openclaw"])
     await store.drainAIChatInbox()
-    XCTAssertEqual(store.aiChatThreads.filter(\.isSharedRoom).count, 1)
+    try await waitUntil { !store.isAIChatThreadRunning(single.id) }
+    XCTAssertEqual(store.aiChatThreads.count, threadCount)
     let afterRetry = await recorder.calls
     XCTAssertEqual(afterRetry, ["openClaw"])
 
-    // A name that matches no other enabled agent explains itself in place.
+    // A name that matches no enabled agent explains itself in place.
     try post(UUID(), responders: ["@ghost"])
     await store.drainAIChatInbox()
-    XCTAssertEqual(store.aiChatThreads.filter(\.isSharedRoom).count, 1)
+    XCTAssertEqual(store.aiChatThreads.count, threadCount)
     let unresolved = try XCTUnwrap(store.aiChatThreads.first { $0.id == single.id }?.messages.last)
     XCTAssertEqual(unresolved.role, .system)
     XCTAssertTrue(unresolved.content.contains("@ghost"), unresolved.content)
+  }
+
+  /// A post naming no other enabled agent leaves a single-agent chat as it is.
+  @MainActor
+  func testBackgroundPostNamingNoOtherAgentKeepsTheChatSingleAgent() async throws {
+    let root = try makeRoot()
+    let recorder = AgentTurnRecorder()
+    let store = try makeStore(
+      root: root,
+      recorder: recorder,
+      codexReply: { _ in "unexpected" },
+      openClawReply: { _ in "unexpected" }
+    )
+    let single = store.createAIChatThread(title: "Solo", statusText: "", runtime: .codex)
+    let inbox = root
+      .appendingPathComponent(".org2", isDirectory: true)
+      .appendingPathComponent("ai-chat-inbox", isDirectory: true)
+    try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
+    let id = UUID()
+    let payload: [String: Any] = [
+      "schema": "org2:ai-chat-inbox-message:v1",
+      "id": id.uuidString.lowercased(),
+      "threadID": single.id.uuidString.lowercased(),
+      "content": "Anyone?",
+      "createdAt": "2026-12-11T12:00:00.000Z",
+      "authorLabel": "Codex",
+      "requestedResponders": ["@ghost"],
+    ]
+    try JSONSerialization.data(withJSONObject: payload)
+      .write(to: inbox.appendingPathComponent("\(id.uuidString.lowercased()).json"))
+    await store.drainAIChatInbox()
+    let thread = try XCTUnwrap(store.aiChatThreads.first { $0.id == single.id })
+    XCTAssertFalse(thread.isSharedRoom)
+    XCTAssertTrue(thread.messages.last?.content.contains("no other enabled agent") == true)
+    let calls = await recorder.calls
+    XCTAssertEqual(calls, [])
   }
 
   @MainActor

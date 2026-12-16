@@ -5340,6 +5340,53 @@ public struct AIChatThread: Identifiable, Hashable, Codable, Sendable {
     )
   }
 
+  /// This single-agent chat as a chat that can hold more agents, changed in
+  /// place: the same thread, messages, title, and project memberships, and
+  /// the original agent keeps its session and stays the default responder.
+  public func convertedToSharedRoom(addingDestinationIDs added: [String] = []) -> AIChatThread {
+    guard !isSharedRoom else { return self }
+    let participants = ([destinationID] + added).reduce(into: [String]()) {
+      if !$1.isEmpty, !$0.contains($1) { $0.append($1) }
+    }
+    var runtimeThreadIDs = runtimeThreadIDsByDestination
+    if let runtimeThreadID, runtimeThreadIDs[destinationID] == nil {
+      runtimeThreadIDs[destinationID] = runtimeThreadID
+    }
+    return AIChatThread(
+      id: id,
+      title: title,
+      createdAt: createdAt,
+      updatedAt: updatedAt,
+      runtime: runtime,
+      destinationID: destinationID,
+      sessionKey: sessionKey,
+      runtimeThreadID: runtimeThreadID,
+      runtimeThreadIDsByDestination: runtimeThreadIDs,
+      model: nil,
+      reasoningEffort: nil,
+      messages: messages,
+      storedMessageCount: storedMessageCount,
+      storedHasUnresolvedLatestDelivery: storedHasUnresolvedLatestDelivery,
+      storedLatestDeliveryNeedsAttention: storedLatestDeliveryNeedsAttention,
+      storedLatestAssistantMessageID: storedLatestAssistantMessageID,
+      isPinned: isPinned,
+      isArchived: isArchived,
+      settledAt: settledAt,
+      unreadMessageCount: unreadMessageCount,
+      resource: resource,
+      pendingTurn: pendingTurn,
+      isSharedRoom: true,
+      roomAudience: .thread,
+      roomModels: AIChatRoomModelSelection().replacingModel(model, for: runtime),
+      roomDestinationIDs: participants,
+      roomModelsByDestination: model.map { [destinationID: $0] } ?? [:],
+      roomReasoningEffortsByDestination: reasoningEffort.map { [destinationID: $0] } ?? [:],
+      roomDefaultDestinationID: destinationID,
+      roomAgentTurnLimit: nil,
+      agentRef: agentRef
+    )
+  }
+
   public func replacingPendingTurn(_ nextPendingTurn: AIChatPendingTurn?) -> AIChatThread {
     AIChatThread(
       id: id,
