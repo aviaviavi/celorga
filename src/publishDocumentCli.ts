@@ -527,6 +527,7 @@ function printTextPreview(
     for (const finding of (destination.findings as string[]) || []) console.log(`finding: ${finding}`);
     for (const warning of (destination.warnings as string[]) || []) console.log(`warning: ${warning}`);
     for (const reason of (destination.blocked as string[]) || []) console.log(`blocked: ${reason}`);
+    if (destination.recovered) console.log(`note: ${String(destination.recovered)}`);
     if (destination.recordedIn) console.log(`recorded: Slides file ${String(destination.fileId)} in ${String(destination.recordedIn)}`);
   } else if (arguments_.documentId) {
     const lastObserved = arguments_.expectedVersion ? `; last observed Drive version ${arguments_.expectedVersion}` : "";

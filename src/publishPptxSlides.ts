@@ -397,7 +397,7 @@ function driveRequest(options: SlidesPptxDriveOptions) {
       const body = await response.text();
       if (!response.ok) {
         const detail = body.trim().slice(0, 1_000).split(accessToken).join("[redacted]");
-        throw new Error(`Google Drive ${operation} failed (${response.status})${detail ? `: ${detail}` : ""}`);
+        throw Object.assign(new Error(`Google Drive ${operation} failed (${response.status})${detail ? `: ${detail}` : ""}`), { status: response.status });
       }
       try {
         const parsed: unknown = body ? JSON.parse(body) : {};
@@ -639,6 +639,47 @@ function multipart(boundary: string, metadata: Record<string, unknown>, media: B
   return bytes.buffer;
 }
 
+/**
+ * Drive v2's ETag follows modifiedTime, and the media half of a multipart PUT
+ * can move it before the If-Match on the metadata half is checked: Drive then
+ * answers 412 although it has stored the new slides. Read the file back and,
+ * when its slides are the uploaded deck's, set the properties in a second call.
+ */
+async function recoverPreconditionFailure(
+  drive: ReturnType<typeof driveRequest>,
+  fileId: string,
+  deck: PptxInspection,
+  properties: Array<{ key: string; value: string; visibility: string }>,
+  before: SlidesPptxRemoteState,
+  failure: Error,
+  options: SlidesPptxDriveOptions,
+): Promise<DriveV2File> {
+  const refuse = (why: string) => new Error(`${failure.message}\nThe Google Slides file does not hold the new deck (${why}); nothing was recorded. Preview again before retrying.`);
+  const settled = await settledFile(drive, fileId, options);
+  if (before.modifiedTime && settled.modifiedDate && Date.parse(settled.modifiedDate) === Date.parse(before.modifiedTime)) {
+    throw refuse("the file has not changed since the check");
+  }
+  let current: PptxInspection;
+  try {
+    current = await exportCurrentDeck(drive, fileId);
+  } catch (error) {
+    throw refuse(`its slides could not be read back: ${errorText(error)}`.slice(0, 400));
+  }
+  if (current.slideCount !== deck.slideCount) throw refuse(`it has ${current.slideCount} slides, the deck ${deck.slideCount}`);
+  const differs = deck.slideTexts.findIndex((text, index) => text !== current.slideTexts[index]);
+  if (differs >= 0) throw refuse(`slide ${differs + 1} has different text`);
+  const query = new URLSearchParams({ supportsAllDrives: "true", fields: V2_FIELDS });
+  return await drive.json<DriveV2File>(
+    `https://www.googleapis.com/drive/v2/files/${encodeURIComponent(fileId)}?${query}`,
+    {
+      method: "PATCH",
+      headers: { authorization: drive.authorization, "content-type": "application/json; charset=UTF-8" },
+      body: JSON.stringify({ properties }),
+    },
+    "property update after the replacement",
+  );
+}
+
 export type PublishPptxToGoogleSlidesOptions = SlidesPptxDriveOptions & {
   /** Slides file to replace in place; omitted creates a new Slides file. */
   documentId?: string;
@@ -653,6 +694,8 @@ export type PptxGoogleSlidesPublicationResult = GoogleWorkspacePublicationResult
   inputMediaType: typeof PPTX_MEDIA_TYPE;
   /** Comment threads kept on the replaced file, with the slide each one sits on. */
   commentThreads?: SlidesCommentLanding[];
+  /** Set when a failed replacement turned out to have landed and was completed. */
+  recovered?: string;
   /** What to record in the note so the next publish replaces this file. */
   binding: Required<Pick<SlidesPptxBinding, "fileId" | "url" | "publishedAt" | "pptxSha256">> & SlidesPptxBinding;
 };
@@ -680,23 +723,30 @@ export async function publishPptxToGoogleSlides(
   let action: "create" | "update";
   let fileId: string;
   let kept: SlidesCommentLanding[] | undefined;
+  let recovered: string | undefined;
   if (options.documentId) {
     const state = await checkSlidesPptxTarget(options.documentId, options.binding ?? {}, { ...options, newTitles: deck.titles });
     kept = state.commentThreads;
     if (state.blocked.length) throw new Error(`Refusing to replace the Google Slides file ${options.documentId}:\n- ${state.blocked.join("\n- ")}`);
     if (!state.etag) throw new Error("Google Drive did not return an ETag for the Google Slides file; refusing an unguarded replacement");
     const query = new URLSearchParams({ uploadType: "multipart", supportsAllDrives: "true", fields: V2_FIELDS });
-    const updated = await drive.json<DriveV2File>(
-      `https://www.googleapis.com/upload/drive/v2/files/${encodeURIComponent(options.documentId)}?${query}`,
-      {
-        method: "PUT",
-        headers: { authorization: drive.authorization, "content-type": `multipart/related; boundary=${boundary}`, "if-match": state.etag },
-        body: multipart(boundary, {
-          properties: Object.entries(appProperties).map(([key, value]) => ({ key, value, visibility: "PRIVATE" })),
-        }, deck.bytes),
-      },
-      "update",
-    );
+    const properties = Object.entries(appProperties).map(([key, value]) => ({ key, value, visibility: "PRIVATE" }));
+    let updated: DriveV2File;
+    try {
+      updated = await drive.json<DriveV2File>(
+        `https://www.googleapis.com/upload/drive/v2/files/${encodeURIComponent(options.documentId)}?${query}`,
+        {
+          method: "PUT",
+          headers: { authorization: drive.authorization, "content-type": `multipart/related; boundary=${boundary}`, "if-match": state.etag },
+          body: multipart(boundary, { properties }, deck.bytes),
+        },
+        "update",
+      );
+    } catch (error) {
+      if ((error as { status?: unknown }).status !== 412) throw error;
+      updated = await recoverPreconditionFailure(drive, options.documentId, deck, properties, state, error as Error, options);
+      recovered = "Drive answered 412 (If-Match) but had already replaced the slides with this deck; the publish properties were set in a second call";
+    }
     action = "update";
     fileId = updated.id || options.documentId;
   } else {
@@ -746,6 +796,7 @@ export async function publishPptxToGoogleSlides(
     artifactHash: deck.sha256,
     inputMediaType: PPTX_MEDIA_TYPE,
     ...(kept ? { commentThreads: kept } : {}),
+    ...(recovered ? { recovered } : {}),
     binding: {
       fileId,
       url,

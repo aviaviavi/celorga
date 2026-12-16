@@ -246,6 +246,45 @@ const binding = { fileId: "slides-old", modifiedTime: "2026-02-01T10:00:04Z", pp
 }
 
 {
+  // Drive answers 412 to the multipart PUT but has already stored the new slides:
+  // read them back, set the properties in a second call, and record the publish.
+  let replaced = false;
+  const drive = fakeDrive((url, init) => {
+    if (url.includes("/comments?")) return { body: { comments: [] } };
+    if (url.includes("/export?")) return { raw: replaced ? cleanDeck : pptx({ slides: [slideXml("Old deck", "Old")] }) };
+    if (init.method === "PUT") {
+      replaced = true;
+      return { status: 412, body: { error: { code: 412, message: "Precondition Failed", errors: [{ reason: "conditionNotMet", location: "If-Match" }] } } };
+    }
+    if (init.method === "PATCH") return { body: { id: "slides-old", mimeType: GOOGLE_SLIDES_MIME_TYPE } };
+    const modifiedDate = replaced ? "2026-02-01T11:00:00.000Z" : "2026-02-01T10:00:04.000Z";
+    return { body: { id: "slides-old", title: "Quarterly plan", mimeType: GOOGLE_SLIDES_MIME_TYPE, modifiedDate, version: "13", etag: `"${modifiedDate}"`, capabilities: { canEdit: true } } };
+  });
+  const result = await publishPptxToGoogleSlides(publication, clean, { accessToken: "test-token", fetchImpl: drive.fetchImpl, sleep, documentId: "slides-old", binding, settleIntervalMs: 10, settleLimitMs: 100 });
+  const patch = drive.calls.find((call) => call.init.method === "PATCH");
+  assert.match(patch.url, /drive\/v2\/files\/slides-old\?/);
+  assert.equal(patch.init.headers["if-match"], undefined);
+  assert.deepEqual(JSON.parse(patch.init.body).properties.find((entry) => entry.key === "org2ArtifactHash"), { key: "org2ArtifactHash", value: clean.sha256, visibility: "PRIVATE" });
+  assert.match(result.recovered, /412/);
+  assert.equal(result.binding.pptxSha256, clean.sha256);
+  assert.equal(result.binding.modifiedTime, "2026-02-01T11:00:00.000Z");
+
+  // A 412 that left the old slides in place (someone else changed the file) is still a failure.
+  const untouched = fakeDrive((url, init) => {
+    if (url.includes("/comments?")) return { body: { comments: [] } };
+    if (url.includes("/export?")) return { raw: pptx({ slides: [slideXml("Edited elsewhere", "Text")] }) };
+    if (init.method === "PUT") return { status: 412, body: { error: { message: "Precondition Failed" } } };
+    const modifiedDate = untouched.calls.some((call) => call.init.method === "PUT") ? "2026-02-01T11:00:00.000Z" : "2026-02-01T10:00:04.000Z";
+    return { body: { id: "slides-old", mimeType: GOOGLE_SLIDES_MIME_TYPE, modifiedDate, etag: "\"e\"", capabilities: { canEdit: true } } };
+  });
+  await assert.rejects(
+    publishPptxToGoogleSlides(publication, clean, { accessToken: "test-token", fetchImpl: untouched.fetchImpl, sleep, documentId: "slides-old", binding, settleIntervalMs: 10, settleLimitMs: 100 }),
+    /failed \(412\)[\s\S]*does not hold the new deck \(it has 1 slides, the deck 2\); nothing was recorded/,
+  );
+  assert.equal(untouched.calls.some((call) => call.init.method === "PATCH"), false);
+}
+
+{
   const drive = replaceScript({ comments: [{ id: "c1" }] });
   await assert.rejects(
     publishPptxToGoogleSlides(publication, clean, { accessToken: "test-token", fetchImpl: drive.fetchImpl, sleep, documentId: "slides-old", binding }),
