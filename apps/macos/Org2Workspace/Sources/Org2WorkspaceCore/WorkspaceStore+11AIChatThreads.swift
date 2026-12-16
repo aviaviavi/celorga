@@ -1006,8 +1006,14 @@ extension WorkspaceStore {
     }
     let sharedRoom = asSharedRoom ?? source.isSharedRoom
     let now = Date()
+    // A follow-up still waiting in the source's queue is answered in the
+    // source. Copied into the fork it would read as sent, with no reply ever
+    // arriving there, so it looked as if the message had vanished.
+    let queuedInSource = Set(aiChatPendingUserMessageIDs(for: id).filter {
+      !aiChatDispatchedUserMessageIDs.contains($0)
+    })
     let forkedMessages = Self.forkedAIChatMessages(
-      source.messages,
+      source.messages.filter { !queuedInSource.contains($0.id) },
       sourceRuntime: source.runtime,
       preservesRoomMetadata: source.isSharedRoom
     )

@@ -356,6 +356,48 @@ final class AIChatSharedRoomTests: XCTestCase {
     XCTAssertEqual(store.selectedAIChatThreadID, forkID)
   }
 
+  /// A follow-up still queued behind a running turn is answered in the
+  /// source thread; the fork must not show it as a sent message.
+  @MainActor
+  func testForkLeavesQueuedFollowUpsInTheSourceThread() async throws {
+    let root = FileManager.default.temporaryDirectory
+      .appendingPathComponent("org2-thread-fork-queue-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let suiteName = "AIChatSharedRoom.ForkQueue.\(UUID().uuidString)"
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+    let store = WorkspaceStore(
+      defaults: defaults,
+      aiChatTranscriptURL: root.appendingPathComponent("chat.json"),
+      aiChatSendHandler: { messages, _, _, _ in
+        if messages.last(where: { $0.role == .user })?.content == "Long task" {
+          try? await Task.sleep(for: .seconds(2))
+        }
+        return "Reply to \(messages.last(where: { $0.role == .user })?.content ?? "")"
+      },
+      legacyDefaultsDomains: []
+    )
+    store.setCorpusRoot(root, persistsDefault: false)
+    let sourceID = store.createAIChatThread(runtime: .openClaw)
+    store.sendComposedAIChatMessage(text: "Long task")
+    try await waitForCondition { store.isAIChatThreadRunning(sourceID) }
+    store.sendComposedAIChatMessage(text: "Queued follow-up", delivery: .followUp)
+    try await waitForCondition {
+      store.aiChatThreads.first(where: { $0.id == sourceID })?.messages
+        .contains { $0.content == "Queued follow-up" } == true
+    }
+
+    let loadedForkID = await store.forkAIChatThread(sourceID, selectsThread: false)
+    let fork = try XCTUnwrap(store.aiChatThreads.first(where: { $0.id == loadedForkID }))
+    XCTAssertEqual(fork.messages.map(\.content), ["Long task"])
+
+    try await waitForCondition {
+      store.aiChatThreads.first(where: { $0.id == sourceID })?.messages
+        .contains { $0.content == "Reply to Queued follow-up" } == true
+    }
+  }
+
   @MainActor
   func testMentioningAnotherHarnessBringsItIntoTheSameThread() async throws {
     let root = FileManager.default.temporaryDirectory
