@@ -66,6 +66,19 @@ func makeSession(_ recognizer: ScriptedRecognizer, _ observed: Observed) -> Mobi
   )
 }
 
+/// Waits until `condition` holds, for at most `timeout`. A single fixed sleep
+/// is not a bound on the session's work: the system may coalesce the session's
+/// short timers with the test's own sleep, so they wake together and the test
+/// checks before the session has run.
+@MainActor
+func eventually(within timeout: Duration = .seconds(2), _ condition: () -> Bool) async {
+  let clock = ContinuousClock()
+  let deadline = clock.now + timeout
+  while !condition(), clock.now < deadline {
+    try? await Task.sleep(for: .milliseconds(5))
+  }
+}
+
 func tone(frames: Int, sampleRate: Double, channels: AVAudioChannelCount, offset: Int) -> AVAudioPCMBuffer {
   let format = AVAudioFormat(
     commonFormat: .pcmFormatFloat32, sampleRate: sampleRate, channels: channels, interleaved: false)!
@@ -112,13 +125,13 @@ struct DictationRegression {
       let session = makeSession(recognizer, observed)
       session.audio.append(samples: [Float](repeating: 0.1, count: 20_000))
       session.start()
-      try? await Task.sleep(for: .milliseconds(120))
+      await eventually { observed.previews.last == "heard 20000" }
       expect(observed.previews.last == "heard 20000", "no preview of the first audio: \(observed.previews)")
       let previewsBeforeMoreAudio = observed.previews.count
       try? await Task.sleep(for: .milliseconds(60))
       expect(observed.previews.count == previewsBeforeMoreAudio, "unchanged audio was transcribed again")
       session.audio.append(samples: [Float](repeating: 0.1, count: 12_000))
-      try? await Task.sleep(for: .milliseconds(120))
+      await eventually { observed.previews.last == "heard 32000" }
       expect(observed.previews.last == "heard 32000", "preview did not follow new audio: \(observed.previews)")
       session.audio.append(samples: [Float](repeating: 0.1, count: 4_000))
       let previewsAtFinish = observed.previews.count
@@ -175,7 +188,7 @@ struct DictationRegression {
       let session = makeSession(recognizer, observed)
       session.audio.append(samples: [Float](repeating: 0.1, count: 20_000))
       session.start()
-      try? await Task.sleep(for: .milliseconds(120))
+      await eventually { observed.failures > 0 }
       expect(observed.failures == 1, "load failure reported \(observed.failures) times")
       expect(observed.previews.isEmpty, "a failed model produced a preview")
       if case .success = await session.finish() { expect(false, "final pass succeeded without a model") }
