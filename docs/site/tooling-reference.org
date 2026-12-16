@@ -6,6 +6,14 @@ The CLI is the shared backend for editor integrations and automation. You can us
 
 Install with =npm install -g celorga=. The commands are =celorga= and =celorga-lsp=.
 
+To run the latest =main= instead of a release, or to update such an install later, run the same command again:
+
+#+begin_src sh
+curl -fsSL https://raw.githubusercontent.com/aviaviavi/celorga/main/tools/install-cli.sh | sh
+#+end_src
+
+It builds each commit once into =~/.local/share/celorga-cli-builds/COMMIT=, points =~/.local/share/celorga-cli-builds/current= at it, and installs =celorga=, =org2=, =celorga-lsp=, and =org2-lsp= shims in =~/.local/bin= that run it with the =node= on your =PATH=, so changing Node versions with nvm keeps them working. Earlier builds are kept, and the script prints the command that switches back. Pass =--ref COMMIT= (after =sh -s --= when piping) to install a specific commit. It needs =git=, =node=, and =npm=, and leaves commands it did not install alone; put =~/.local/bin= ahead of other installs in =PATH=.
+
 * Core command families
 
 Run =celorga version= or =celorga --version= to inspect the installed package version, and =celorga --help= for current top-level usage. AI architecture, job design, draft artifacts, and provider boundaries are documented separately in [[file:ai-processing-architecture.org][AI processing architecture]], [[file:ai-job-manifests.org][AI job manifests]], [[file:ai-draft-artifacts.org][AI draft artifacts]], and [[file:ai-adapters.org][AI adapter interface]] so the deterministic CLI surface stays clear.
