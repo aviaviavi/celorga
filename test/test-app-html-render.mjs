@@ -10,6 +10,8 @@ import { parseOrgColorBindingTarget } from "../dist/colorBinding.js";
 import { renderOrgDocumentToAppHtml, renderOrgDocumentToHtml, renderOrgExportIndexToHtml } from "../dist/export.js";
 import { parseOrgToCanonicalAst } from "../dist/parser.js";
 import { printCanonicalAstToOrg } from "../dist/printer.js";
+import { renderAppHTML } from "../dist/appHtmlRenderer.js";
+import { markdownToOrg } from "../dist/markdownToOrg.js";
 
 // Finished headings recede like Emacs Org's org-headline-done: done titles
 // soften, canceled titles grey out and strike through, open titles are unchanged.
@@ -547,6 +549,44 @@ never closed
   const tableScript = html.match(/<script id="org2-table-interaction">\n([\s\S]*?)\n<\/script>/)?.[1];
   assert.match(tableScript, /if \(live\) controls\.append\(filter, count, showMore, reset\);/);
   assert.match(tableScript, /table\.dataset\.org2InitialRowLimit/);
+}
+
+// A Markdown file previews as Markdown: links, headings, lists, emphasis, code
+// fences, and tables, with source lines kept for click-to-source.
+{
+  const markdown = [
+    "# Guide", // 1
+    "", // 2
+    "See [the docs](https://example.com \"Docs\") and [notes](notes/x.md), <https://celorga.com>.", // 3
+    "* first **bold** and *italic* with `[not](a link)` and snake_case_name", // 4
+    "", // 5
+    "## Code", // 6
+    "```sh", // 7
+    "# not a heading", // 8
+    "```", // 9
+    "| A | B |", // 10
+    "|:--|--:|", // 11
+    "| 1 | 2 |", // 12
+    "![logo](images/logo.png)", // 13
+  ].join("\n");
+  const org = markdownToOrg(markdown);
+  assert.equal(org.split("\n").length, markdown.split("\n").length, "one Org line per Markdown line");
+  assert.deepEqual(org.split("\n").slice(0, 4), [
+    "* Guide",
+    "",
+    "See [[https://example.com][the docs]] and [[notes/x.md][notes]], [[https://celorga.com]].",
+    "- first *bold* and /italic/ with `[not](a link)` and snake_case_name",
+  ]);
+  assert.deepEqual(org.split("\n").slice(6, 13), ["#+begin_src sh", "# not a heading", "#+end_src", "| A | B |", "|---+---|", "| 1 | 2 |", "[[images/logo.png]]"]);
+  assert.equal(markdownToOrg("---\ntitle: x\n---\n# H").split("\n")[3], "* H", "front matter is skipped");
+
+  const html = renderAppHTML(markdown, { sourcePath: "/tmp/guide.md" });
+  assert.match(html, /<a href="https:\/\/example\.com"[^>]*>the docs<\/a>/);
+  assert.doesNotMatch(html, /\]\(https:/, "no literal Markdown link syntax");
+  assert.match(html, /<h2>Code<\/h2>/);
+  assert.match(html, /data-org2-start-line="3"/);
+  // Org files are untouched.
+  assert.match(renderAppHTML("See [x](https://example.com).", { sourcePath: "/tmp/plain.org" }), /\[x\]\(/);
 }
 
 console.log("app HTML renderer tests: ok");

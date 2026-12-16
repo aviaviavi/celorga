@@ -7,6 +7,7 @@ import { parseOrgToCanonicalAst } from "./parser.js";
 import { renderPluginSourceBlocks } from "./pluginRuntime.js";
 import { createLiveEmbedResolver } from "./liveEmbeds.js";
 import { codeLanguageForPath } from "./codeHighlight.js";
+import { isMarkdownPath, markdownToOrg } from "./markdownToOrg.js";
 import { citationLookupForDocument } from "./research.js";
 import type { DocumentNode, SrcBlockNode } from "./ast.js";
 
@@ -51,7 +52,7 @@ export function renderAppHTML(input: string, options: AppHTMLRenderOptions): str
   const codeLanguage = codeLanguageForPath(sourcePath);
   if (codeLanguage) return renderCodeFileAppHTML(input, codeLanguage, options);
   const sourceLineOffset = options.sourceLineOffset ?? 0;
-  const normalizedInput = input.replace(/\r\n/g, "\n");
+  const normalizedInput = isMarkdownPath(sourcePath) ? markdownToOrg(input) : input.replace(/\r\n/g, "\n");
   let renderInput = normalizedInput;
   let document: ReturnType<typeof parseOrgToCanonicalAst>;
   try {
