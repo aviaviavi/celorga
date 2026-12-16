@@ -189,7 +189,8 @@ const sleep = async (milliseconds) => { sleeps.push(milliseconds); };
   assert.equal(result.binding.modifiedTime, "2026-02-01T10:00:04.000Z", "records modifiedTime only after it settles");
   assert.equal(result.binding.pptxSha256, clean.sha256);
   assert.equal(result.binding.url, "https://docs.google.com/presentation/d/slides-new/edit?usp=drivesdk");
-  assert.equal(drive.calls.filter((call) => call.init.method === "GET").length, 3);
+  assert.equal(drive.calls.filter((call) => call.init.method === "GET" && !call.url.includes("/export?")).length, 3);
+  assert.equal(result.binding.slidesContentSha256, undefined, "an export that cannot be read leaves no content hash");
 }
 
 function replaceScript({ comments = [], commentPages, currentDeck = cleanDeck, exportStatus = 200, modifiedDate = "2026-02-01T10:00:04.000Z", mimeType = GOOGLE_SLIDES_MIME_TYPE } = {}) {
@@ -217,6 +218,31 @@ const binding = { fileId: "slides-old", modifiedTime: "2026-02-01T10:00:04Z", pp
   assert.equal(result.action, "update");
   assert.equal(result.fileId, "slides-old");
   assert.equal(result.version, "12");
+  const exportCall = drive.calls.findLastIndex((call) => call.url.includes("/export?"));
+  assert.ok(exportCall > drive.calls.indexOf(put), "the content hash is read from an export after the upload");
+  assert.equal(result.binding.slidesContentSha256, inspectPptx(cleanDeck).contentSha256);
+}
+
+{
+  // A later modifiedTime with unchanged slides (a comment, or Drive finishing its
+  // conversion after the settle wait) is not a Slides edit.
+  const late = { modifiedDate: "2026-02-01T10:00:05.786Z" };
+  const recordedContent = { ...binding, slidesContentSha256: inspectPptx(cleanDeck).contentSha256 };
+  const state = await checkSlidesPptxTarget("slides-old", recordedContent, { accessToken: "test-token", fetchImpl: replaceScript(late).fetchImpl, newTitles: clean.titles });
+  assert.equal(state.editedSinceLastUpload, false);
+  assert.match(state.modifiedWithoutSlideEdits, /slides match the last upload/);
+  assert.deepEqual(state.blocked, []);
+  await publishPptxToGoogleSlides(publication, clean, { accessToken: "test-token", fetchImpl: replaceScript(late).fetchImpl, sleep, documentId: "slides-old", binding: recordedContent, settleIntervalMs: 10, settleLimitMs: 100 });
+
+  // Changed slide text is still an edit.
+  const editedDeck = pptx({ slides: [slideXml("Quarterly plan", "Edited in Slides"), slideXml("Timeline", "Q3")] });
+  const edited = await checkSlidesPptxTarget("slides-old", recordedContent, { accessToken: "test-token", fetchImpl: replaceScript({ ...late, currentDeck: editedDeck }).fetchImpl });
+  assert.equal(edited.editedSinceLastUpload, true);
+  assert.match(edited.blocked.join("\n"), /edited after the last upload.*--discard-slides-edits/);
+
+  // No export: a later modifiedTime still counts as an edit.
+  const unreadable = await checkSlidesPptxTarget("slides-old", recordedContent, { accessToken: "test-token", fetchImpl: replaceScript({ ...late, exportStatus: 403 }).fetchImpl });
+  assert.equal(unreadable.editedSinceLastUpload, true);
 }
 
 {

@@ -111,6 +111,14 @@ export type PptxInspection = {
   slideCount: number;
   speakerNoteCount: number;
   titles: string[];
+  /** Each slide's text, runs joined and whitespace collapsed. */
+  slideTexts: string[];
+  /**
+   * SHA-256 of every slide's text and shape and picture counts. Two Google
+   * exports of an unchanged Slides file give the same value; comments do not
+   * change it.
+   */
+  contentSha256: string;
   /** Reasons the deck must not be published as it is. */
   findings: string[];
 };
@@ -150,6 +158,8 @@ export function inspectPptx(input: Buffer): PptxInspection {
   };
 
   const titles: string[] = [];
+  const slideTexts: string[] = [];
+  const content = crypto.createHash("sha256");
   slideParts.forEach((part, index) => {
     const entry = entries.get(part);
     if (!entry) throw new Error(`Not a PowerPoint file: slide part ${part} is missing`);
@@ -157,6 +167,11 @@ export function inspectPptx(input: Buffer): PptxInspection {
     const texts = textRuns(xml);
     const titleShape = /<p:sp\b(?:(?!<\/p:sp>)[\s\S])*?<p:ph\b[^>]*type="(?:title|ctrTitle)"[\s\S]*?<\/p:sp>/.exec(xml);
     titles.push((titleShape ? textRuns(titleShape[0]).join("") : texts[0] || "").trim());
+    const slideText = texts.join(" ").split(/\s+/).filter(Boolean).join(" ");
+    slideTexts.push(slideText);
+    const shapes = (xml.match(/<p:sp\b/g) ?? []).length;
+    const pictures = (xml.match(/<p:pic\b/g) ?? []).length;
+    content.update(`${index + 1}\u0000${shapes}\u0000${pictures}\u0000${slideText}\u0001`);
     if (/<p:sld\b[^>]*\bshow="(?:0|false)"/.test(xml)) findings.push(`slide ${index + 1}: hidden slide (its content is still shared)`);
     check(`slide ${index + 1}`, texts);
   });
@@ -182,6 +197,8 @@ export function inspectPptx(input: Buffer): PptxInspection {
     slideCount: slideParts.length,
     speakerNoteCount: notes.length,
     titles,
+    slideTexts,
+    contentSha256: content.digest("hex"),
     findings,
   };
 }
@@ -197,6 +214,12 @@ export type SlidesPptxBinding = {
   modifiedTime?: string;
   /** SHA-256 of the PowerPoint file last uploaded; present only for decks published with --pptx-file. */
   pptxSha256?: string;
+  /**
+   * contentSha256 of Google's PowerPoint export of the Slides file right after
+   * the upload. Drive moves modifiedTime for comments and for its own
+   * conversion; a matching export shows the slides themselves are unchanged.
+   */
+  slidesContentSha256?: string;
 };
 
 const BINDING_KEYS: Record<keyof SlidesPptxBinding, string> = {
@@ -206,6 +229,7 @@ const BINDING_KEYS: Record<keyof SlidesPptxBinding, string> = {
   publishedAt: `${GOOGLE_SLIDES_PROPERTY_STEM}_PUBLISHED_AT`,
   modifiedTime: `${GOOGLE_SLIDES_PROPERTY_STEM}_MODIFIED_TIME`,
   pptxSha256: `${GOOGLE_SLIDES_PROPERTY_STEM}_PPTX_SHA256`,
+  slidesContentSha256: `${GOOGLE_SLIDES_PROPERTY_STEM}_CONTENT_SHA256`,
 };
 
 type DrawerTarget = { lines: string[]; headingIndex?: number; drawer?: { start: number; end: number } };
@@ -343,8 +367,10 @@ export type SlidesPptxRemoteState = {
   commentThreads?: SlidesCommentLanding[];
   /** Why the current deck's slide titles are missing from commentThreads, when they are. */
   oldTitlesUnavailable?: string;
-  /** Set when the file changed in Google Slides after the recorded upload. */
+  /** Set when the slides changed in Google Slides after the recorded upload. */
   editedSinceLastUpload?: boolean;
+  /** Why a later modifiedTime was not counted as a Slides edit. */
+  modifiedWithoutSlideEdits?: string;
   /** Reasons a replacement is refused. */
   blocked: string[];
   etag?: string;
@@ -425,15 +451,19 @@ async function commentThreads(drive: ReturnType<typeof driveRequest>, fileId: st
   throw new Error(`Google Drive returned more than ${MAX_COMMENT_PAGES * 100} comments for ${fileId}; refusing to guess where they land`);
 }
 
-/** The slide titles of the Slides file as it is now, read from a PowerPoint export. */
-async function currentSlideTitles(drive: ReturnType<typeof driveRequest>, fileId: string): Promise<string[]> {
+/** The Slides file as it is now, read from a PowerPoint export. */
+async function exportCurrentDeck(drive: ReturnType<typeof driveRequest>, fileId: string): Promise<PptxInspection> {
   const query = new URLSearchParams({ mimeType: PPTX_MEDIA_TYPE });
   const bytes = await drive.bytes(
     `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}/export?${query}`,
     { method: "GET", headers: { authorization: drive.authorization } },
     "export of the current deck",
   );
-  return inspectPptx(bytes).titles;
+  return inspectPptx(bytes);
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 function quoteTitle(title: string | undefined): string {
@@ -523,15 +553,22 @@ export async function checkSlidesPptxTarget(
   if (current.capabilities?.canEdit === false) blocked.push("the connected Google account cannot edit the Google Slides file");
   const threads = await commentThreads(drive, fileId);
   const hasComments = threads.length > 0;
+  const recordedFor = binding.fileId === fileId ? binding.modifiedTime : undefined;
+  const modifiedSinceLastUpload = recordedFor !== undefined && current.modifiedDate !== undefined
+    ? Date.parse(current.modifiedDate) !== Date.parse(recordedFor)
+    : undefined;
+  // One export serves both the comment titles and the edit check.
+  let exported: Promise<PptxInspection> | undefined;
+  const exportOnce = () => (exported ??= exportCurrentDeck(drive, fileId));
   let landings: SlidesCommentLanding[] | undefined;
   let oldTitlesUnavailable: string | undefined;
   if (hasComments) {
     let oldTitles: string[] | undefined;
     if (current.mimeType === GOOGLE_SLIDES_MIME_TYPE && threads.some((thread) => /"p\d+(?:_i\d+)?"/.test(thread.anchor ?? ""))) {
       try {
-        oldTitles = await currentSlideTitles(drive, fileId);
+        oldTitles = (await exportOnce()).titles;
       } catch (error) {
-        oldTitlesUnavailable = `the current deck's slide titles could not be read: ${error instanceof Error ? error.message : String(error)}`.slice(0, 300);
+        oldTitlesUnavailable = `the current deck's slide titles could not be read: ${errorText(error)}`.slice(0, 300);
       }
     }
     landings = threads.map((thread) => slidesCommentLanding(thread, options.newTitles ?? [], oldTitles));
@@ -540,10 +577,21 @@ export async function checkSlidesPptxTarget(
       blocked.push(`the Google Slides file has ${count}; a replacement keeps each on the slide with the same number, whatever that slide then holds (see the comment list); pass --keep-comments to replace anyway`);
     }
   }
-  const recordedFor = binding.fileId === fileId ? binding.modifiedTime : undefined;
-  const editedSinceLastUpload = recordedFor !== undefined && current.modifiedDate !== undefined
-    ? Date.parse(current.modifiedDate) !== Date.parse(recordedFor)
-    : undefined;
+  // Comments and the tail of Drive's own conversion move modifiedTime too, so a
+  // later time is an edit only when the slides themselves differ from the export
+  // recorded after the upload.
+  let editedSinceLastUpload = modifiedSinceLastUpload;
+  let modifiedWithoutSlideEdits: string | undefined;
+  if (modifiedSinceLastUpload && binding.fileId === fileId && binding.slidesContentSha256 && current.mimeType === GOOGLE_SLIDES_MIME_TYPE) {
+    try {
+      if ((await exportOnce()).contentSha256 === binding.slidesContentSha256) {
+        editedSinceLastUpload = false;
+        modifiedWithoutSlideEdits = `Drive changed the file at ${current.modifiedDate}, but the slides match the last upload (a comment or Drive's own conversion)`;
+      }
+    } catch {
+      // Without an export, a later modifiedTime still counts as an edit.
+    }
+  }
   if (editedSinceLastUpload && !options.discardSlidesEdits) {
     const who = current.lastModifyingUser?.displayName ? ` by ${current.lastModifyingUser.displayName}` : "";
     blocked.push(`the Google Slides file was edited after the last upload (${current.modifiedDate}${who}); pass --discard-slides-edits to overwrite those edits`);
@@ -559,6 +607,7 @@ export async function checkSlidesPptxTarget(
     ...(landings ? { commentThreads: landings } : {}),
     ...(oldTitlesUnavailable ? { oldTitlesUnavailable } : {}),
     ...(editedSinceLastUpload !== undefined ? { editedSinceLastUpload } : {}),
+    ...(modifiedWithoutSlideEdits ? { modifiedWithoutSlideEdits } : {}),
     blocked,
     ...(current.etag ? { etag: current.etag } : {}),
   };
@@ -675,6 +724,12 @@ export async function publishPptxToGoogleSlides(
   if (settled.mimeType && settled.mimeType !== GOOGLE_SLIDES_MIME_TYPE) {
     throw new Error(`Google Drive stored ${fileId} as ${settled.mimeType}, not Google Slides`);
   }
+  let slidesContentSha256: string | undefined;
+  try {
+    slidesContentSha256 = (await exportCurrentDeck(drive, fileId)).contentSha256;
+  } catch {
+    // The next publish falls back to comparing modifiedTime alone.
+  }
   const url = settled.alternateLink || slidesLink(fileId);
   const version = settled.version !== undefined ? String(settled.version) : undefined;
   return {
@@ -698,6 +753,7 @@ export async function publishPptxToGoogleSlides(
       publishedAt: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
       ...(settled.modifiedDate ? { modifiedTime: settled.modifiedDate } : {}),
       pptxSha256: deck.sha256,
+      ...(slidesContentSha256 ? { slidesContentSha256 } : {}),
     },
   };
 }

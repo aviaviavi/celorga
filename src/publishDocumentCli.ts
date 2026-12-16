@@ -514,7 +514,7 @@ function printTextPreview(
     if (destination.webViewLink) console.log(`url: ${String(destination.webViewLink)}`);
     const remote = destination.remote as (SlidesPptxRemoteState & { checked?: false; reason?: string }) | undefined;
     if (remote?.checked === false) console.log(`remote: not checked; ${remote.reason}`);
-    else if (remote) console.log(`remote: ${remote.comments ? "has comments" : "no comments"}; ${remote.editedSinceLastUpload === undefined ? "Slides edits cannot be detected" : remote.editedSinceLastUpload ? `edited in Slides since the last upload (${remote.modifiedTime})` : "no Slides edits since the last upload"}`);
+    else if (remote) console.log(`remote: ${remote.comments ? "has comments" : "no comments"}; ${remote.editedSinceLastUpload === undefined ? "Slides edits cannot be detected" : remote.editedSinceLastUpload ? `edited in Slides since the last upload (${remote.modifiedTime})` : `no Slides edits since the last upload${remote.modifiedWithoutSlideEdits ? ` (${remote.modifiedWithoutSlideEdits})` : ""}`}`);
     const threads = (remote?.commentThreads ?? (destination.commentThreads as SlidesCommentLanding[] | undefined)) || [];
     if (threads.length) {
       const verb = arguments_.apply ? "kept" : arguments_.keepComments ? "kept by the replacement" : "on the Slides file";
