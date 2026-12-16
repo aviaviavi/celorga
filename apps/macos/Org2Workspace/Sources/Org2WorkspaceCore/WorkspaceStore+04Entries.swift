@@ -2973,7 +2973,10 @@ extension WorkspaceStore {
     slidePresentation.present(
       pdf: pdf,
       notesBySourceLine: slidePreviewSpeakerNotes,
-      startPage: currentDocumentSlidePageIndex ?? 0
+      startPage: currentDocumentSlidePageIndex ?? 0,
+      deckName: selectedEntrySource.map {
+        URL(fileURLWithPath: $0.file).deletingPathExtension().lastPathComponent
+      } ?? ""
     ) { [weak self] pageIndex in
       guard let self, self.selectedEntrySource?.id == sourceID else { return }
       self.requestSlidePreviewNavigation(.page(pageIndex))

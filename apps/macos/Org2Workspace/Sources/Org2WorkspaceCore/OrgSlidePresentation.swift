@@ -193,6 +193,15 @@ final class OrgSlidePresentationModel {
   }
 }
 
+enum OrgSlidePresentationWindowStyle: Equatable, Sendable {
+  /// An ordinary titled window that enters its own full-screen Space.
+  case fullScreen
+  /// An ordinary titled window filling the usable area of its display.
+  case window
+  /// A borderless window over one whole display, above the menu bar.
+  case displayCover
+}
+
 enum OrgSlidePresentationLayout {
   /// Which display shows the slides and which shows the presenter view. With one
   /// display the slides take it and there is no separate presenter display.
@@ -205,6 +214,40 @@ enum OrgSlidePresentationLayout {
     let home = min(max(0, homeDisplay), displayCount - 1)
     let other = (0..<displayCount).first { $0 != home } ?? home
     return swapped ? (home, other) : (other, home)
+  }
+
+  /// How each window is put on screen. The slides are an ordinary window in
+  /// its own full-screen Space, so a video call can share that window and gets
+  /// its real size; the presenter view is an ordinary window beside the call.
+  /// When several displays share one Space, a full-screen window would black
+  /// out the other displays, so each window covers its display instead.
+  nonisolated static func windowStyles(
+    displayCount: Int,
+    displaysHaveSeparateSpaces: Bool
+  ) -> (audience: OrgSlidePresentationWindowStyle, presenter: OrgSlidePresentationWindowStyle?) {
+    guard displayCount > 1 else { return (.fullScreen, nil) }
+    return displaysHaveSeparateSpaces ? (.fullScreen, .window) : (.displayCover, .displayCover)
+  }
+
+  /// Whether a key press belongs to the presentation and not to the workspace.
+  /// Windows that cover the displays hide everything else in the app, so they
+  /// take every key; otherwise one of the presentation's windows must be key.
+  nonisolated static func presentationOwnsKeyDown(
+    keyWindowIsPresentation: Bool,
+    coversDisplays: Bool
+  ) -> Bool {
+    keyWindowIsPresentation || coversDisplays
+  }
+
+  /// Whether a key the presentation owns stops there. Keys it has no use for
+  /// are dropped too, so typing never reaches a view inside the window; menu
+  /// and system shortcuts (Command, Control, Option, Fn) carry on.
+  nonisolated static func consumesKeyDown(
+    _ result: OrgSlidePresentationKeyResult,
+    modifiers: NSEvent.ModifierFlags
+  ) -> Bool {
+    guard result == .unhandled else { return true }
+    return modifiers.intersection([.command, .control, .option, .function]).isEmpty
   }
 
   /// The largest rectangle with the page's aspect ratio centred in `bounds`.
@@ -235,13 +278,19 @@ enum OrgSlidePresentationLayout {
 @MainActor
 final class OrgSlidePresentationController {
   private(set) var model: OrgSlidePresentationModel?
-  private var audienceWindow: NSWindow?
-  private var presenterWindow: NSWindow?
+  private var audienceWindow: OrgSlidePresentationWindow?
+  private var presenterWindow: OrgSlidePresentationWindow?
   private var observers: [NSObjectProtocol] = []
+  private var keyMonitor: Any?
   private var clockTimer: Timer?
   private var onExit: (@MainActor (Int) -> Void)?
   private var homeScreenNumber: NSNumber?
   private var displaysSwapped = false
+  private var deckName = ""
+  /// Set while the windows cover whole displays and hide the rest of the app.
+  private var coversDisplays = false
+  /// The displays the current windows were laid out for.
+  private var shownDisplays: [String] = []
 
   var isPresenting: Bool { model != nil }
 
@@ -251,6 +300,7 @@ final class OrgSlidePresentationController {
     pdf: Data,
     notesBySourceLine: [Int: String] = [:],
     startPage: Int = 0,
+    deckName: String = "",
     onExit: (@MainActor (Int) -> Void)? = nil
   ) -> Bool {
     exit()
@@ -261,6 +311,7 @@ final class OrgSlidePresentationController {
     ) else { return false }
     self.model = model
     self.onExit = onExit
+    self.deckName = deckName
     displaysSwapped = false
     let home = NSApplication.shared.keyWindow?.screen
       ?? NSApplication.shared.mainWindow?.screen
@@ -274,24 +325,31 @@ final class OrgSlidePresentationController {
     RunLoop.main.add(timer, forMode: .common)
     clockTimer = timer
 
+    // The presentation reads its own keys. Going through whichever view has
+    // focus would lose them to a text view, in these windows or the workspace.
+    keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+      guard let self, self.ownsKeyDown(event) else { return event }
+      return self.handleOwnedKeyDown(event) ? nil : event
+    }
+
     let center = NotificationCenter.default
     observers = [
       center.addObserver(
         forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
       ) { [weak self] _ in
-        MainActor.assumeIsolated { self?.showWindows() }
+        MainActor.assumeIsolated { self?.displaysChanged() }
       },
-      // Let another app come to the front (a demo, a browser) without the
-      // slides covering it; they return to the top with Celorga.
+      // Let another app come to the front (a demo, a browser) without windows
+      // that cover a display hiding it; they return to the top with Celorga.
       center.addObserver(
         forName: NSApplication.didResignActiveNotification, object: nil, queue: .main
       ) { [weak self] _ in
-        MainActor.assumeIsolated { self?.setWindowLevel(.normal) }
+        MainActor.assumeIsolated { self?.setCoverLevel(.normal) }
       },
       center.addObserver(
         forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
       ) { [weak self] _ in
-        MainActor.assumeIsolated { self?.setWindowLevel(Self.presentationLevel) }
+        MainActor.assumeIsolated { self?.setCoverLevel(Self.coverLevel) }
       },
     ]
     return true
@@ -302,10 +360,12 @@ final class OrgSlidePresentationController {
     let lastPage = model.pageIndex
     observers.forEach(NotificationCenter.default.removeObserver)
     observers = []
+    if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+    keyMonitor = nil
     clockTimer?.invalidate()
     clockTimer = nil
-    closeWindows()
     self.model = nil
+    closeWindows()
     NSCursor.setHiddenUntilMouseMoves(false)
     let onExit = self.onExit
     self.onExit = nil
@@ -320,51 +380,98 @@ final class OrgSlidePresentationController {
 
   /// Returns whether the presentation used the key.
   func handleKeyDown(_ event: NSEvent) -> Bool {
+    model != nil && handleOwnedKeyDown(event)
+  }
+
+  /// For the workspace's own key monitor: nil while the key belongs to the
+  /// workspace, otherwise whether the presentation used it. A key the
+  /// presentation owns never reaches a workspace shortcut.
+  func handleWorkspaceKeyDown(_ event: NSEvent) -> Bool? {
+    guard ownsKeyDown(event) else { return nil }
+    return handleOwnedKeyDown(event)
+  }
+
+  private func ownsKeyDown(_ event: NSEvent) -> Bool {
+    guard model != nil else { return false }
+    let keyWindow = event.window ?? NSApplication.shared.keyWindow
+    return OrgSlidePresentationLayout.presentationOwnsKeyDown(
+      keyWindowIsPresentation: keyWindow != nil
+        && (keyWindow === audienceWindow || keyWindow === presenterWindow),
+      coversDisplays: coversDisplays
+    )
+  }
+
+  private func handleOwnedKeyDown(_ event: NSEvent) -> Bool {
     guard let model else { return false }
-    switch model.handleKey(
+    let result = model.handleKey(
       keyCode: event.keyCode,
       characters: event.charactersIgnoringModifiers,
       modifiers: event.modifierFlags
-    ) {
-    case .unhandled:
-      return false
-    case .handled:
-      return true
+    )
+    switch result {
+    case .unhandled, .handled:
+      break
     case .swapDisplays:
       swapDisplays()
-      return true
     case .exit:
       exit()
-      return true
     }
+    return OrgSlidePresentationLayout.consumesKeyDown(result, modifiers: event.modifierFlags)
   }
 
   // MARK: Windows
 
-  private static let presentationLevel = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue + 1)
+  /// Above the menu bar and the Dock, for windows that cover a display.
+  private static let coverLevel = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue + 1)
 
   private static func screenNumber(_ screen: NSScreen) -> NSNumber? {
     screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber
   }
 
-  private func closeWindows() {
-    for window in [audienceWindow, presenterWindow] {
-      window?.orderOut(nil)
-      window?.contentView = nil
+  /// Laying the windows out again closes and reopens the full-screen Space,
+  /// so a screen change only does that for a different set of displays (or,
+  /// for covering windows, a different size).
+  private static func displaySignature(_ screens: [NSScreen], includingFrames: Bool) -> [String] {
+    screens.map { screen in
+      let number = screenNumber(screen)?.stringValue ?? "?"
+      return includingFrames ? "\(number) \(screen.frame)" : number
     }
+  }
+
+  private func displaysChanged() {
+    guard model != nil,
+          Self.displaySignature(NSScreen.screens, includingFrames: coversDisplays) != shownDisplays
+    else { return }
+    showWindows()
+  }
+
+  private func closeWindows() {
+    audienceWindow?.retire()
+    presenterWindow?.retire()
     audienceWindow = nil
     presenterWindow = nil
   }
 
-  private func setWindowLevel(_ level: NSWindow.Level) {
+  private func setCoverLevel(_ level: NSWindow.Level) {
+    guard coversDisplays else { return }
     audienceWindow?.level = level
     presenterWindow?.level = level
+  }
+
+  private func windowTitle(_ kind: String) -> String {
+    deckName.isEmpty ? kind : "\(deckName) — \(kind)"
   }
 
   private func showWindows() {
     guard let model else { return }
     closeWindows()
     let screens = NSScreen.screens
+    let styles = OrgSlidePresentationLayout.windowStyles(
+      displayCount: screens.count,
+      displaysHaveSeparateSpaces: NSScreen.screensHaveSeparateSpaces
+    )
+    coversDisplays = styles.audience == .displayCover
+    shownDisplays = Self.displaySignature(screens, includingFrames: coversDisplays)
     guard !screens.isEmpty else { return }
     let home = screens.firstIndex { Self.screenNumber($0) == homeScreenNumber } ?? 0
     let assignment = OrgSlidePresentationLayout.displayAssignment(
@@ -375,58 +482,213 @@ final class OrgSlidePresentationController {
     let exit: @MainActor () -> Void = { [weak self] in self?.exit() }
     let swap: @MainActor () -> Void = { [weak self] in self?.swapDisplays() }
 
-    if let presenterIndex = assignment.presenter {
-      audienceWindow = makeWindow(
+    if let presenterIndex = assignment.presenter, let presenterStyle = styles.presenter {
+      let audience = makeWindow(
+        style: styles.audience,
         on: screens[assignment.audience],
+        title: windowTitle("Slide Show"),
         content: OrgSlidePresentationRootView(model: model, role: .audience, exit: exit, swapDisplays: swap)
       )
-      audienceWindow?.orderFrontRegardless()
-      presenterWindow = makeWindow(
+      let presenter = makeWindow(
+        style: presenterStyle,
         on: screens[presenterIndex],
+        title: windowTitle("Presenter View"),
         content: OrgSlidePresentationRootView(model: model, role: .presenter, exit: exit, swapDisplays: swap)
       )
-      presenterWindow?.makeKeyAndOrderFront(nil)
+      audienceWindow = audience
+      presenterWindow = presenter
+      // The speaker's keys and clicks start in the presenter view, also once
+      // the slides have settled into their full-screen Space.
+      audience.onEnteredFullScreen = { [weak presenter] in presenter?.makeKeyAndOrderFront(nil) }
+      audience.orderFrontRegardless()
+      presenter.makeKeyAndOrderFront(nil)
+      if styles.audience == .fullScreen { audience.enterFullScreen() }
     } else {
-      audienceWindow = makeWindow(
+      let audience = makeWindow(
+        style: styles.audience,
         on: screens[assignment.audience],
+        title: windowTitle("Slide Show"),
         content: OrgSlidePresentationRootView(model: model, role: .single, exit: exit, swapDisplays: nil)
       )
-      audienceWindow?.makeKeyAndOrderFront(nil)
+      audienceWindow = audience
+      audience.makeKeyAndOrderFront(nil)
+      if styles.audience == .fullScreen { audience.enterFullScreen() }
     }
   }
 
-  private func makeWindow(on screen: NSScreen, content: OrgSlidePresentationRootView) -> NSWindow {
-    let window = OrgSlidePresentationWindow(
-      contentRect: screen.frame,
-      styleMask: [.borderless],
-      backing: .buffered,
-      defer: false
-    )
+  private func makeWindow(
+    style: OrgSlidePresentationWindowStyle,
+    on screen: NSScreen,
+    title: String,
+    content: OrgSlidePresentationRootView
+  ) -> OrgSlidePresentationWindow {
+    let frame = style == .displayCover ? screen.frame : screen.visibleFrame
+    let window = OrgSlidePresentationWindow.make(style: style, frame: frame, title: title)
     window.keyHandler = { [weak self] event in self?.handleKeyDown(event) ?? false }
-    window.isReleasedWhenClosed = false
-    window.backgroundColor = .black
-    window.isOpaque = true
-    window.hasShadow = false
-    window.hidesOnDeactivate = false
-    window.animationBehavior = .none
-    // Above the menu bar and the Dock, and allowed beside a full-screen main window.
-    window.level = NSApplication.shared.isActive ? Self.presentationLevel : .normal
-    window.collectionBehavior = [.fullScreenAuxiliary, .ignoresCycle]
-    window.contentView = NSHostingView(rootView: content)
-    window.setFrame(screen.frame, display: true)
+    window.onUserClose = { [weak self] in self?.exit() }
+    if style == .displayCover {
+      window.level = NSApplication.shared.isActive ? Self.coverLevel : .normal
+    }
+    let host = NSHostingView(rootView: content)
+    // The window keeps the size it is given; the slide scales to fit it.
+    host.sizingOptions = []
+    window.contentView = host
+    window.setFrame(frame, display: true)
     return window
   }
 }
 
-final class OrgSlidePresentationWindow: NSWindow {
+/// A window of a running presentation. Except when it has to cover a display,
+/// it is an ordinary titled window at the normal level, which is what a video
+/// call's window picker lists and captures at its real size.
+final class OrgSlidePresentationWindow: NSWindow, NSWindowDelegate {
   var keyHandler: (@MainActor (NSEvent) -> Bool)?
+  /// The person closed the window (the close button, or File > Close).
+  var onUserClose: (@MainActor () -> Void)?
+  var onEnteredFullScreen: (@MainActor () -> Void)?
+
+  private var wantsFullScreen = false
+  private var fullScreenAttempts = 0
+  private var isChangingFullScreen = false
+  private var isRetired = false
+  private var didClose = false
+  private var didFinishRetiring = false
+  /// Windows on their way out stay alive until AppKit is done with them.
+  private static var retiring: Set<OrgSlidePresentationWindow> = []
+
+  static func make(
+    style: OrgSlidePresentationWindowStyle,
+    frame: NSRect,
+    title: String
+  ) -> OrgSlidePresentationWindow {
+    let window = OrgSlidePresentationWindow(
+      contentRect: frame,
+      styleMask: style == .displayCover
+        ? [.borderless]
+        : [.titled, .closable, .miniaturizable, .resizable],
+      backing: .buffered,
+      defer: false
+    )
+    window.title = title
+    window.isReleasedWhenClosed = false
+    window.backgroundColor = .black
+    window.isOpaque = true
+    window.hidesOnDeactivate = false
+    window.animationBehavior = .none
+    window.isRestorable = false
+    window.tabbingMode = .disallowed
+    window.appearance = NSAppearance(named: .darkAqua)
+    window.delegate = window
+    switch style {
+    case .fullScreen, .window:
+      window.collectionBehavior = [.fullScreenPrimary]
+      window.contentMinSize = NSSize(width: 640, height: 400)
+    case .displayCover:
+      window.hasShadow = false
+      // Allowed beside a full-screen main window.
+      window.collectionBehavior = [.fullScreenAuxiliary, .ignoresCycle]
+    }
+    return window
+  }
 
   override var canBecomeKey: Bool { true }
   override var canBecomeMain: Bool { true }
 
-  /// Keys normally arrive through the workspace key monitor; this covers a
-  /// presentation that outlives the main window. Unused keys stay silent.
+  /// The presentation's key monitor sees keys first; what it passes on stays silent.
   override func keyDown(with event: NSEvent) {
     _ = keyHandler?(event)
+  }
+
+  /// Moves the window into its own full-screen Space. AppKit drops the request
+  /// while another of the app's windows is changing Spaces, so it is repeated
+  /// until it takes or the person leaves full screen themselves.
+  func enterFullScreen() {
+    wantsFullScreen = true
+    fullScreenAttempts = 0
+    attemptFullScreen()
+  }
+
+  private func attemptFullScreen() {
+    guard wantsFullScreen, !isRetired, isVisible, !isChangingFullScreen,
+          !styleMask.contains(.fullScreen), fullScreenAttempts < 3
+    else { return }
+    fullScreenAttempts += 1
+    toggleFullScreen(nil)
+    Task { @MainActor [weak self] in
+      try? await Task.sleep(nanoseconds: 1_500_000_000)
+      self?.attemptFullScreen()
+    }
+  }
+
+  /// Closes the window for good. A window that is part-way into or out of
+  /// full screen closes when that change ends.
+  func retire() {
+    guard !isRetired else { return }
+    isRetired = true
+    wantsFullScreen = false
+    keyHandler = nil
+    onUserClose = nil
+    onEnteredFullScreen = nil
+    Self.retiring.insert(self)
+    if isChangingFullScreen {
+      // In case AppKit never reports the end of the change.
+      Task { @MainActor in
+        try? await Task.sleep(nanoseconds: 3_000_000_000)
+        self.finishRetiring()
+      }
+    } else {
+      finishRetiring()
+    }
+  }
+
+  private func finishRetiring() {
+    guard !didFinishRetiring else { return }
+    didFinishRetiring = true
+    if !didClose { close() }
+    // Leaving a full-screen Space animates after the close.
+    Task { @MainActor in
+      try? await Task.sleep(nanoseconds: 3_000_000_000)
+      self.contentView = nil
+      Self.retiring.remove(self)
+    }
+  }
+
+  private func fullScreenChangeEnded() {
+    isChangingFullScreen = false
+    if isRetired { finishRetiring() }
+  }
+
+  func windowWillEnterFullScreen(_ notification: Notification) {
+    isChangingFullScreen = true
+  }
+
+  func windowDidEnterFullScreen(_ notification: Notification) {
+    fullScreenChangeEnded()
+    onEnteredFullScreen?()
+  }
+
+  func windowDidFailToEnterFullScreen(_ window: NSWindow) {
+    fullScreenChangeEnded()
+  }
+
+  func windowWillExitFullScreen(_ notification: Notification) {
+    // The person chose a window over full screen; the slides keep running in it.
+    isChangingFullScreen = true
+    wantsFullScreen = false
+  }
+
+  func windowDidExitFullScreen(_ notification: Notification) {
+    fullScreenChangeEnded()
+  }
+
+  func windowDidFailToExitFullScreen(_ window: NSWindow) {
+    fullScreenChangeEnded()
+  }
+
+  func windowWillClose(_ notification: Notification) {
+    didClose = true
+    let onUserClose = self.onUserClose
+    self.onUserClose = nil
+    onUserClose?()
   }
 }

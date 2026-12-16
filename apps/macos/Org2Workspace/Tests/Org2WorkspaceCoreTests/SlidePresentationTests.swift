@@ -205,6 +205,95 @@ final class SlidePresentationTests: XCTestCase {
     )
   }
 
+  func testSlidesAreAnOrdinaryFullScreenWindowUnlessDisplaysShareOneSpace() {
+    var styles = OrgSlidePresentationLayout.windowStyles(displayCount: 1, displaysHaveSeparateSpaces: true)
+    XCTAssertEqual(styles.audience, .fullScreen)
+    XCTAssertNil(styles.presenter)
+    // One display has nothing to black out, whatever the Spaces setting.
+    styles = OrgSlidePresentationLayout.windowStyles(displayCount: 1, displaysHaveSeparateSpaces: false)
+    XCTAssertEqual(styles.audience, .fullScreen)
+    XCTAssertNil(styles.presenter)
+
+    styles = OrgSlidePresentationLayout.windowStyles(displayCount: 2, displaysHaveSeparateSpaces: true)
+    XCTAssertEqual(styles.audience, .fullScreen)
+    XCTAssertEqual(styles.presenter, .window)
+
+    // A full-screen window would black out the presenter's display.
+    styles = OrgSlidePresentationLayout.windowStyles(displayCount: 2, displaysHaveSeparateSpaces: false)
+    XCTAssertEqual(styles.audience, .displayCover)
+    XCTAssertEqual(styles.presenter, .displayCover)
+  }
+
+  @MainActor
+  func testSlideWindowIsOneAVideoCallCanPickAndCapture() {
+    let frame = NSRect(x: 40, y: 40, width: 800, height: 500)
+    for style in [OrgSlidePresentationWindowStyle.fullScreen, .window] {
+      let window = OrgSlidePresentationWindow.make(style: style, frame: frame, title: "Roadmap — Slide Show")
+      // Window pickers list titled windows at the normal level, and capture
+      // them at the frame the window server has for them.
+      XCTAssertEqual(window.level, .normal)
+      XCTAssertTrue(window.styleMask.contains(.titled))
+      XCTAssertTrue(window.styleMask.contains(.resizable))
+      XCTAssertEqual(window.title, "Roadmap — Slide Show")
+      XCTAssertEqual(window.sharingType, .readOnly)
+      XCTAssertTrue(window.collectionBehavior.contains(.fullScreenPrimary))
+      XCTAssertFalse(window.collectionBehavior.contains(.fullScreenAuxiliary))
+      XCTAssertEqual(window.tabbingMode, .disallowed)
+      XCTAssertFalse(window.isRestorable)
+      XCTAssertTrue(window.canBecomeKey)
+      XCTAssertFalse(window.isVisible)
+    }
+
+    let cover = OrgSlidePresentationWindow.make(style: .displayCover, frame: frame, title: "Slide Show")
+    XCTAssertEqual(cover.styleMask, [.borderless])
+    XCTAssertEqual(cover.frame, frame)
+    XCTAssertTrue(cover.collectionBehavior.contains(.fullScreenAuxiliary))
+    XCTAssertTrue(cover.canBecomeKey)
+  }
+
+  func testPresentationTakesKeysInItsOwnWindowsWhateverHasFocusThere() {
+    // Its window is key: the keys are the presentation's, whichever view in
+    // that window has focus.
+    XCTAssertTrue(OrgSlidePresentationLayout.presentationOwnsKeyDown(
+      keyWindowIsPresentation: true, coversDisplays: false
+    ))
+    // The speaker switched to the workspace window to show something there.
+    XCTAssertFalse(OrgSlidePresentationLayout.presentationOwnsKeyDown(
+      keyWindowIsPresentation: false, coversDisplays: false
+    ))
+    // Covering windows hide the workspace, so a key must not land in it.
+    XCTAssertTrue(OrgSlidePresentationLayout.presentationOwnsKeyDown(
+      keyWindowIsPresentation: false, coversDisplays: true
+    ))
+
+    let arrowFlags: NSEvent.ModifierFlags = [.function, .numericPad]
+    XCTAssertTrue(OrgSlidePresentationLayout.consumesKeyDown(.handled, modifiers: arrowFlags))
+    XCTAssertTrue(OrgSlidePresentationLayout.consumesKeyDown(.exit, modifiers: []))
+    XCTAssertTrue(OrgSlidePresentationLayout.consumesKeyDown(.swapDisplays, modifiers: []))
+    // A letter with no meaning is dropped, not typed into a view or beeped at.
+    XCTAssertTrue(OrgSlidePresentationLayout.consumesKeyDown(.unhandled, modifiers: []))
+    XCTAssertTrue(OrgSlidePresentationLayout.consumesKeyDown(.unhandled, modifiers: [.shift]))
+    // Menu and system shortcuts carry on: Quit, Close, Enter Full Screen.
+    XCTAssertFalse(OrgSlidePresentationLayout.consumesKeyDown(.unhandled, modifiers: [.command]))
+    XCTAssertFalse(OrgSlidePresentationLayout.consumesKeyDown(.unhandled, modifiers: [.control, .command]))
+    XCTAssertFalse(OrgSlidePresentationLayout.consumesKeyDown(.unhandled, modifiers: [.function]))
+  }
+
+  @MainActor
+  func testArrowKeyEventsMoveTheSlidesWithTheirRealModifierFlags() throws {
+    let model = try XCTUnwrap(OrgSlidePresentationModel(
+      pdf: try makePresentationPDF(sourceLines: Array(1...5))
+    ))
+    // Arrow keys arrive with Fn and numeric-pad flags and a private-use character.
+    let arrowFlags: NSEvent.ModifierFlags = [.function, .numericPad]
+    XCTAssertEqual(model.handleKey(keyCode: 124, characters: "\u{F703}", modifiers: arrowFlags), .handled)
+    XCTAssertEqual(model.handleKey(keyCode: 125, characters: "\u{F701}", modifiers: arrowFlags), .handled)
+    XCTAssertEqual(model.pageIndex, 2)
+    XCTAssertEqual(model.handleKey(keyCode: 123, characters: "\u{F702}", modifiers: arrowFlags), .handled)
+    XCTAssertEqual(model.handleKey(keyCode: 126, characters: "\u{F700}", modifiers: arrowFlags), .handled)
+    XCTAssertEqual(model.pageIndex, 0)
+  }
+
   func testSpeakerNotesDecodeFromTheRendererFile() {
     let json = Data(#"{"slides":[{"line":44,"title":"Intro","notes":"Say hello."},{"line":60,"title":"End","notes":"Thank them."}]}"#.utf8)
     XCTAssertEqual(
@@ -260,6 +349,7 @@ final class SlidePresentationTests: XCTestCase {
 
     // No presentation is running, so a slide key is not claimed on its behalf.
     XCTAssertFalse(store.slidePresentation.handleKeyDown(presentationKeyDown("", keyCode: 124)))
+    XCTAssertNil(store.slidePresentation.handleWorkspaceKeyDown(presentationKeyDown("", keyCode: 124)))
   }
 }
 
