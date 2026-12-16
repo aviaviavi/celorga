@@ -16,7 +16,7 @@ import {
   publishToGoogleDocs,
   publishToGoogleWorkspace,
 } from "../dist/publishDocument.js";
-import { preparePublishedBeamer } from "../dist/publishedDocumentBeamer.js";
+import { beamerRawLatexWarning, preparePublishedBeamer } from "../dist/publishedDocumentBeamer.js";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const cliPath = path.join(repoRoot, "dist", "cli.js");
@@ -561,6 +561,13 @@ The evidence is reproducible.
   ]);
   assert.equal(beamerPreview.status, 0, beamerPreview.stderr || beamerPreview.stdout);
   assert.equal(JSON.parse(beamerPreview.stdout).destination.slideCount, 2);
+  // The safe profile drops the deck's own LaTeX; the preview says so before publishing.
+  assert.ok(JSON.parse(beamerPreview.stdout).disclosure.warnings.some((warning) => /uses its own LaTeX/.test(warning)));
+  assert.equal(beamerRawLatexWarning("#+TITLE: Plain\n* Slide\nBody with $x$.\n"), undefined);
+  assert.equal(
+    beamerRawLatexWarning("#+BEAMER_HEADER: \\usepackage{tikz}\n#+BEAMER: \\setbeamercolor{x}\n* Slide\n:PROPERTIES:\n:BEAMER_col: 0.5\n:END:\n#+begin_export beamer\n\\begin{tikzpicture}\\end{tikzpicture}\n#+end_export\n").match(/\((.*?)\)/)[1],
+    "2 header lines, 1 LaTeX export block, 1 column or environment property, 1 LaTeX environment",
+  );
 
   const slidesPreview = runCliFor(workspaceSourcePath, ["--to", "google-slides", "--format", "json"]);
   assert.equal(slidesPreview.status, 0, slidesPreview.stderr || slidesPreview.stdout);

@@ -259,3 +259,27 @@ export function compilePublishedBeamerPdf(
     fs.rmSync(temporaryDirectory, { recursive: true, force: true });
   }
 }
+
+const RAW_LATEX_PATTERNS: Array<[RegExp, string, string]> = [
+  [/^[ \t]*#\+(?:BEAMER_HEADER|BEAMER|LATEX_HEADER|LATEX_HEADER_EXTRA|LATEX_CLASS|LATEX_CLASS_OPTIONS|BEAMER_(?:COLOR_|FONT_|INNER_|OUTER_)?THEME):/gim, "header line", "header lines"],
+  [/^[ \t]*#\+begin_export[ \t]+(?:beamer|latex)\b/gim, "LaTeX export block", "LaTeX export blocks"],
+  [/^[ \t]*:BEAMER_(?:col|env|act|opt|envargs):/gim, "column or environment property", "column or environment properties"],
+  [/^[ \t]*\\begin\{/gm, "LaTeX environment", "LaTeX environments"],
+  [/@@(?:beamer|latex):/gi, "inline LaTeX snippet", "inline LaTeX snippets"],
+];
+
+/**
+ * Explains what a deck's own LaTeX loses in the safe Beamer profile, which
+ * drops raw headers, export blocks, column properties, and LaTeX so a
+ * published deck cannot run arbitrary TeX. Returns nothing for a deck
+ * without any.
+ */
+export function beamerRawLatexWarning(sourceText: string): string | undefined {
+  const text = String(sourceText || "");
+  const parts = RAW_LATEX_PATTERNS.flatMap(([pattern, one, many]) => {
+    const count = (text.match(pattern) ?? []).length;
+    return count ? [`${count} ${count === 1 ? one : many}`] : [];
+  });
+  if (!parts.length) return undefined;
+  return `This deck uses its own LaTeX (${parts.join(", ")}). The safe Beamer profile used for publishing drops it, so the published slides lose that layout and whatever it draws, such as diagrams, themes, and columns. To keep it, build the deck with celorga export beamer --pdf and publish that PDF with --to bucket --pdf-file.`;
+}

@@ -17,6 +17,7 @@ import {
   type PreparedPublishedDocument,
 } from "./publishDocument.js";
 import {
+  beamerRawLatexWarning,
   compilePublishedBeamerPdf,
   preparePublishedBeamer,
 } from "./publishedDocumentBeamer.js";
@@ -600,6 +601,8 @@ export async function runPublishDocumentCommand(args: string[]): Promise<boolean
         };
   } else if (arguments_.destination === "beamer-pdf") {
     const outFile = path.resolve(arguments_.outFile || "");
+    const rawLatex = beamerRawLatexWarning(fs.readFileSync(prepared.file, "utf8"));
+    if (rawLatex) prepared.publication.warnings.push(rawLatex);
     const preparedBeamer = preparePublishedBeamer(prepared.publication.document);
     if (arguments_.apply) {
       const existed = fs.existsSync(outFile);
