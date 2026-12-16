@@ -304,12 +304,17 @@ public struct Org2CLI: Sendable {
     sourcePath: String,
     sourceLineOffset: Int = 0,
     passes: Int = 1,
+    notesOutput: URL? = nil,
     timeout: TimeInterval = 30
   ) async throws -> Data {
     var arguments = [
       "--source-path", sourcePath,
       "--passes", "\(max(1, min(4, passes)))",
     ]
+    if let notesOutput {
+      // Speaker notes for the presenter view, as JSON keyed by slide source line.
+      arguments.append(contentsOf: ["--notes-output", notesOutput.path])
+    }
     if sourceLineOffset > 0 {
       arguments.append(contentsOf: ["--source-line-offset", "\(sourceLineOffset)"])
     }

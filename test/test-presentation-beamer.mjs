@@ -5,7 +5,7 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { parseOrgToCanonicalAst } from "../dist/parser.js";
-import { compilePresentation, isPresentationDocument, renderPresentationToBeamer } from "../dist/presentation.js";
+import { compilePresentation, isPresentationDocument, presentationSpeakerNotes, renderPresentationToBeamer } from "../dist/presentation.js";
 import { compileBeamerPdf, summarizeLatexFailure } from "../dist/beamerCompile.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -53,6 +53,42 @@ assert.equal(rendered.tex.includes("generated-result.png"), false);
 assert.ok(rendered.tex.includes("\\includegraphics[height=0.5\\textwidth]{\\detokenize{diagram.png}}"));
 assert.ok(rendered.tex.includes("\\note{Remember this\n\nMention the source ranges.}"));
 assert.ok(rendered.tex.includes("\\begin{block}<3->{Native block}"));
+// Speaker notes reach a presenter view as plain text, keyed by the slide's source line.
+assert.deepEqual(presentationSpeakerNotes(rendered.presentation), [
+  { line: 33, title: "Images and notes", notes: "Remember this\n\nMention the source ranges." },
+]);
+const noted = presentationSpeakerNotes(compilePresentation(parseOrgToCanonicalAst(`#+LATEX_CLASS: beamer
+#+OPTIONS: H:2
+* Section
+** First
+Shown on the slide.
+*** Notes
+:PROPERTIES:
+:SLIDE_ROLE: note
+:END:
+Open with the *customer* story,
+then the numbers.
+
+1. Revenue
+2. Churn
+   - by plan
+*** Left
+:PROPERTIES:
+:SLIDE_COLUMN: 0.5
+:END:
+**** Aside :B_note:
+Skip if short on time.
+** No notes here
+Body.
+`, { sourceRanges: true })));
+assert.deepEqual(noted, [
+  {
+    line: 4,
+    title: "First",
+    notes: "Open with the customer story, then the numbers.\n\n1. Revenue\n2. Churn\n  • by plan\n\nAside\n\nSkip if short on time.",
+  },
+]);
+
 assert.ok(rendered.tex.includes("southeast path \\ensuremath{\\searrow} and verify x \\ensuremath{\\geq} 2."));
 assert.ok(rendered.tex.includes("\\usepackage{listings}"));
 assert.ok(rendered.tex.includes("\\usepackage{xcolor}"));

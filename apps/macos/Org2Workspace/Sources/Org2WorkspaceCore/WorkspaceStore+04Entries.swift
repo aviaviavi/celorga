@@ -2779,6 +2779,7 @@ extension WorkspaceStore {
     if slidePreviewSourceID != source.id {
       slidePreviewSourceID = source.id
       slidePreviewPDF = nil
+      slidePreviewSpeakerNotes = [:]
       slidePreviewError = nil
     }
 
@@ -2801,15 +2802,21 @@ extension WorkspaceStore {
       self.slidePreviewError = nil
       do {
         let pdf: Data
+        var speakerNotes: [Int: String] = [:]
         if let renderer = self.slidePreviewRendererForTesting {
           pdf = try await renderer(text, source.file, 1)
         } else {
+          let notesFile = FileManager.default.temporaryDirectory
+            .appendingPathComponent("celorga-slide-notes-\(UUID().uuidString).json")
+          defer { try? FileManager.default.removeItem(at: notesFile) }
           pdf = try await self.cli.renderPresentationPDF(
             text,
             sourcePath: source.file,
             sourceLineOffset: max(0, source.startLine - 1),
-            passes: 1
+            passes: 1,
+            notesOutput: notesFile
           )
+          speakerNotes = Self.slideSpeakerNotes(fromJSON: try? Data(contentsOf: notesFile))
         }
         guard !Task.isCancelled,
               generation == self.slidePreviewGeneration,
@@ -2817,6 +2824,7 @@ extension WorkspaceStore {
               self.selectedEntrySource?.id == source.id
         else { return }
         self.slidePreviewPDF = pdf
+        self.slidePreviewSpeakerNotes = speakerNotes
         self.slidePreviewError = nil
       } catch is CancellationError {
         return
@@ -2928,9 +2936,57 @@ extension WorkspaceStore {
     isRenderingSlidePreview = false
     if clearStatus {
       slidePreviewPDF = nil
+      slidePreviewSpeakerNotes = [:]
       slidePreviewError = nil
       slidePreviewSourceID = nil
     }
+  }
+
+  // MARK: Presenting slides
+
+  /// Decodes the notes file the slide renderer writes beside the PDF.
+  nonisolated static func slideSpeakerNotes(fromJSON data: Data?) -> [Int: String] {
+    struct Payload: Decodable {
+      struct Slide: Decodable {
+        let line: Int
+        let notes: String
+      }
+      let slides: [Slide]
+    }
+    guard let data, let payload = try? JSONDecoder().decode(Payload.self, from: data) else {
+      return [:]
+    }
+    return Dictionary(payload.slides.map { ($0.line, $0.notes) }, uniquingKeysWith: { first, _ in first })
+  }
+
+  public var canPresentSlides: Bool {
+    documentPreviewKind == .slides && slidePreviewPDF != nil && slidePreviewPageCount > 0
+  }
+
+  public var isPresentingSlides: Bool { slidePresentation.isPresenting }
+
+  /// Shows the compiled deck full screen, starting at the slide in the preview.
+  /// The preview moves to the last slide shown when the presentation ends.
+  public func presentSlides() {
+    guard canPresentSlides, !slidePresentation.isPresenting, let pdf = slidePreviewPDF else { return }
+    let sourceID = selectedEntrySource?.id
+    slidePresentation.present(
+      pdf: pdf,
+      notesBySourceLine: slidePreviewSpeakerNotes,
+      startPage: currentDocumentSlidePageIndex ?? 0
+    ) { [weak self] pageIndex in
+      guard let self, self.selectedEntrySource?.id == sourceID else { return }
+      self.requestSlidePreviewNavigation(.page(pageIndex))
+    }
+  }
+
+  /// Shows any PDF full screen, for a deck that was exported or made elsewhere.
+  func presentPDF(
+    _ pdf: Data,
+    startPage: Int,
+    onExit: (@MainActor (Int) -> Void)? = nil
+  ) {
+    slidePresentation.present(pdf: pdf, startPage: startPage, onExit: onExit)
   }
 
   nonisolated private static func canPreviewSlides(source: EntrySource) -> Bool {

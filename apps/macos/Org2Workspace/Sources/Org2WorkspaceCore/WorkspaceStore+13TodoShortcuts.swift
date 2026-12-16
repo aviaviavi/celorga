@@ -1803,6 +1803,11 @@ extension WorkspaceStore {
     _ event: NSEvent,
     scope: WorkspaceKeyboardShortcutScope = .all
   ) -> Bool {
+    if slidePresentation.isPresenting {
+      // A running presentation owns the keyboard; workspace shortcuts would
+      // act on the window hidden behind it.
+      return slidePresentation.handleKeyDown(event)
+    }
     if scope == .listNavigationFromSearchField {
       guard selectedSurface == .approvals,
             runsAndReviewPage == .review,

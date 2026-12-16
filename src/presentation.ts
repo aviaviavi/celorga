@@ -984,6 +984,108 @@ function renderSlide(
   return `\\begin{frame}${overlay}${optionText}{${title}}\n${sourceMarker}\n${body}\n\\end{frame}`;
 }
 
+export type PresentationSpeakerNote = {
+  /** Source line of the slide headline, the same line its pages carry as an org2-source-line link. */
+  line: number;
+  title: string;
+  notes: string;
+};
+
+function plainListItem(item: ListItemNode, marker: string, indent: string): string[] {
+  const tag = item.descriptionTag ? `${inlinePlainText(item.descriptionTag).trim()}: ` : "";
+  const lines = plainTextLines(item.children, `${indent}  `);
+  const first = (lines.shift() ?? "").trimStart();
+  return [`${indent}${marker} ${tag}${first}`.trimEnd(), ...lines];
+}
+
+function plainTextLines(nodes: Node[], indent = ""): string[] {
+  const lines: string[] = [];
+  const literal = (raw: string) => {
+    for (const line of raw.replace(/\n+$/, "").split("\n")) lines.push(`${indent}${line.trim()}`.trimEnd());
+  };
+  for (const node of nodes) {
+    if (node.type === "Paragraph") {
+      const text = inlinePlainText(node.children).replace(/\s+/g, " ").trim();
+      if (text) lines.push(`${indent}${text}`);
+    } else if (node.type === "Text") {
+      const text = node.value.replace(/\s+/g, " ").trim();
+      if (text) lines.push(`${indent}${text}`);
+    } else if (node.type === "List") {
+      node.items.forEach((item, index) => {
+        lines.push(...plainListItem(item, node.ordered ? `${item.ordinal ?? index + 1}.` : "•", indent));
+      });
+    } else if (node.type === "ListItem") {
+      lines.push(...plainListItem(node, "•", indent));
+    } else if (node.type === "SrcBlock") {
+      literal(node.bodyRaw);
+    } else if (node.type === "Block") {
+      if (node.kind === "comment" || node.kind === "export") continue;
+      if (node.kind === "example" || node.kind === "verse") literal(node.bodyRaw);
+      else lines.push(...plainTextLines(parseOrgToCanonicalAst(node.bodyRaw).children, indent));
+    } else if (node.type === "FixedWidth") {
+      literal(node.lines.map((line) => line.valueRaw).join("\n"));
+    } else if (node.type === "Table") {
+      for (const row of node.rows) {
+        if (row.type === "TableRow") lines.push(`${indent}${row.cells.map((cell) => cell.trim()).join(" | ")}`.trimEnd());
+      }
+    } else if (node.type === "Headline") {
+      const title = inlinePlainText(node.title).trim();
+      if (title) lines.push(`${indent}${title}`);
+      lines.push(...plainTextLines(node.children, indent));
+    }
+  }
+  return lines;
+}
+
+function plainElementBlocks(elements: PresentationElement[]): string[] {
+  const blocks: string[] = [];
+  for (const element of elements) {
+    if (element.kind === "ast") {
+      const text = plainTextLines([element.node]).join("\n");
+      if (text) blocks.push(text);
+      continue;
+    }
+    const title = inlinePlainText(element.title).trim();
+    if (title) blocks.push(title);
+    blocks.push(...plainElementBlocks(element.children));
+  }
+  return blocks;
+}
+
+function collectNoteBlocks(elements: PresentationElement[], blocks: string[]): void {
+  for (const element of elements) {
+    if (element.kind !== "group") continue;
+    if (element.environment !== "note") {
+      collectNoteBlocks(element.children, blocks);
+      continue;
+    }
+    // Same content as the Beamer \note: the note heading, then its body. A
+    // heading that only labels the note ("Notes") says nothing to the speaker.
+    const title = inlinePlainText(element.title).trim();
+    if (title && !/^(?:speaker\s+)?notes?:?$/i.test(title)) blocks.push(title);
+    blocks.push(...plainElementBlocks(element.children));
+  }
+}
+
+/**
+ * Speaker notes as plain text, one entry per slide that has any. A presenter
+ * view pairs an entry with the PDF pages that link to the same source line.
+ */
+export function presentationSpeakerNotes(presentation: PresentationDocument): PresentationSpeakerNote[] {
+  const result: PresentationSpeakerNote[] = [];
+  for (const section of presentation.sections) {
+    for (const slide of section.slides) {
+      const line = slide.sourceRange?.startLine;
+      if (!line) continue;
+      const blocks: string[] = [];
+      collectNoteBlocks(slide.elements, blocks);
+      const notes = blocks.join("\n\n").trim();
+      if (notes) result.push({ line, title: inlinePlainText(slide.title).trim(), notes });
+    }
+  }
+  return result;
+}
+
 function renderThemeCommand(command: string, value: string | undefined): string {
   return value ? `\\${command}{${escapeLatexText(value)}}` : "";
 }

@@ -524,6 +524,13 @@ struct DetailHeader: View {
           Divider()
 
           Button {
+            store.presentSlides()
+          } label: {
+            Label("Present Slides", systemImage: "play.rectangle")
+          }
+          .disabled(!store.canPresentSlides)
+
+          Button {
             Task { await store.exportSlides(format: .pdf) }
           } label: {
             Label("Export Slides as PDF…", systemImage: "rectangle.on.rectangle")
@@ -1220,6 +1227,10 @@ struct LinkedPDFPreviewPane: View {
           resetZoom: { zoomScale = 1 },
           zoomIn: {
             zoomScale = WorkspaceStore.nextSlidePreviewZoomScale(after: zoomScale)
+          },
+          present: {
+            guard let data = store.linkedPDFPreviewData else { return }
+            store.presentPDF(data, startPage: pageIndex ?? 0) { navigate(.page($0)) }
           }
         )
         .padding(14)
@@ -1352,7 +1363,8 @@ private struct OrgSlidePreviewPane: View {
           navigate: store.requestSlidePreviewNavigation,
           zoomOut: store.zoomSlidePreviewOut,
           resetZoom: store.resetSlidePreviewZoom,
-          zoomIn: store.zoomSlidePreviewIn
+          zoomIn: store.zoomSlidePreviewIn,
+          present: store.presentSlides
         )
           .padding(14)
       }
@@ -1400,6 +1412,7 @@ private struct OrgPDFPreviewControls: View {
   let zoomOut: () -> Void
   let resetZoom: () -> Void
   let zoomIn: () -> Void
+  let present: () -> Void
   @State private var pageNumberText = "1"
 
   var body: some View {
@@ -1456,6 +1469,17 @@ private struct OrgPDFPreviewControls: View {
         Image(systemName: "plus.magnifyingglass")
       }
       .help("Zoom in (Command-Plus)")
+
+      Divider()
+        .frame(height: 16)
+
+      Button {
+        present()
+      } label: {
+        Image(systemName: "play.rectangle")
+      }
+      .help("Present full screen from this page (Shift-Command-Return)")
+      .accessibilityLabel("Present full screen")
     }
     .buttonStyle(.borderless)
     .controlSize(.small)

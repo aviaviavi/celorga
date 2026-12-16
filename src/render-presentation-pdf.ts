@@ -1,17 +1,18 @@
 #!/usr/bin/env node
 
+import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
 import { compileBeamerPdf } from "./beamerCompile.js";
 import { parseNonNegativeIntegerArgument } from "./cliArguments.js";
 import { parseOrgToCanonicalAst } from "./parser.js";
-import { renderPresentationToBeamer } from "./presentation.js";
+import { presentationSpeakerNotes, renderPresentationToBeamer } from "./presentation.js";
 import { readStdinText } from "./stdin.js";
 
 function usage(exitCode = 2): never {
   const command = path.basename(process.argv[1] ?? "render-presentation-pdf");
   console.error(
-    `Usage: ${command} --source-path PATH [--source-line-offset N] [--latex-engine COMMAND] [--passes N]`,
+    `Usage: ${command} --source-path PATH [--source-line-offset N] [--latex-engine COMMAND] [--passes N] [--notes-output FILE]`,
   );
   process.exit(exitCode);
 }
@@ -22,6 +23,7 @@ async function main(): Promise<void> {
   let latexEngine: string | undefined;
   let passes = 1;
   let sourceLineOffset = 0;
+  let notesOutput: string | undefined;
 
   for (let index = 0; index < args.length; index += 1) {
     const argument = args[index];
@@ -32,12 +34,14 @@ async function main(): Promise<void> {
       || argument === "--source-line-offset"
       || argument === "--latex-engine"
       || argument === "--passes"
+      || argument === "--notes-output"
     ) {
       const value = args[index + 1];
       if (value === undefined) usage();
       index += 1;
       if (argument === "--source-path") sourcePath = value;
       if (argument === "--latex-engine") latexEngine = value;
+      if (argument === "--notes-output") notesOutput = value;
       if (argument === "--source-line-offset") {
         const parsed = parseNonNegativeIntegerArgument(value);
         if (parsed === null) usage();
@@ -89,6 +93,14 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
+  if (notesOutput) {
+    // Speaker notes for a presenter view, keyed by the slide source line each PDF page links to.
+    fs.writeFileSync(
+      notesOutput,
+      `${JSON.stringify({ slides: presentationSpeakerNotes(rendered.presentation) })}\n`,
+      "utf8",
+    );
+  }
   process.stdout.write(compiled.pdf);
 }
 

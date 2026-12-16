@@ -46,6 +46,28 @@ fs.writeFileSync(path.join(outputDirectory, "deck.pdf"), Buffer.from("%PDF-1.4\\
   assert.equal(rendered.status, 0, rendered.stderr.toString("utf8"));
   assert.equal(rendered.stdout.subarray(0, 4).toString("utf8"), "%PDF");
 
+  const notesPath = path.join(temporaryDirectory, "notes.json");
+  const withNotes = spawnSync(
+    process.execPath,
+    [
+      renderer,
+      "--source-path", sourcePath,
+      "--source-line-offset", "40",
+      "--latex-engine", fakeEngine,
+      "--notes-output", notesPath,
+    ],
+    {
+      cwd: root,
+      input: "#+TITLE: Draft deck\n#+OPTIONS: H:2\n* Section\n** Unsaved slide\nDraft body.\n*** Say this :B_note:\nPause here.\n",
+    },
+  );
+  assert.equal(withNotes.status, 0, withNotes.stderr.toString("utf8"));
+  assert.equal(withNotes.stdout.subarray(0, 4).toString("utf8"), "%PDF");
+  // Notes are keyed by the same offset source line the slide's PDF pages link to.
+  assert.deepEqual(JSON.parse(fs.readFileSync(notesPath, "utf8")), {
+    slides: [{ line: 44, title: "Unsaved slide", notes: "Say this\n\nPause here." }],
+  });
+
   const invalid = spawnSync(
     process.execPath,
     [renderer, "--source-path", sourcePath, "--latex-engine", fakeEngine],

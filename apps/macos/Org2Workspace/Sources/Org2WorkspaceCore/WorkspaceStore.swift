@@ -3348,6 +3348,9 @@ public final class WorkspaceStore {
   public internal(set) var isRenderingSlidePreview = false
   public internal(set) var slidePreviewZoomScale: CGFloat = 1
   public internal(set) var slidePreviewPageCount = 0
+  /// Speaker notes of the compiled deck, keyed by the source line of each slide heading.
+  public internal(set) var slidePreviewSpeakerNotes: [Int: String] = [:]
+  @ObservationIgnored let slidePresentation = OrgSlidePresentationController()
   var slidePreviewNavigationRequest: OrgPDFPageNavigationRequest?
   public internal(set) var linkedPDFPreviewData: Data?
   public internal(set) var linkedPDFPreviewError: String?

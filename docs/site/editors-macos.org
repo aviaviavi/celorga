@@ -154,6 +154,10 @@ proposals appear under *Needs you* in Activity for the same review.
 
 Celorga can export an ordinary document or selected subtree as a clean PDF. Document PDFs preserve styled headings and content while omitting heading stars, outline guides and their indentation, disclosure arrows, property drawers, and interactive controls such as Ask AI. It can also preview slide decks and export presentation PDFs. Publication uses a disclosure-safe copy that removes private workspace metadata and unresolved local references from the shared output.
 
+To give a talk from Celorga, open the deck as slides (*View → Slides*) and choose *File → Present Slides* (⇧⌘Return), or click the play button in the page controls under the preview. The slides fill the screen, starting at the page shown in the preview. Move with the arrow keys, Space, Page Up and Page Down, or a click; Home and End jump to the first and last slide; type a number and press Return to go to that slide. *B* blacks out the slides, and Esc ends the presentation and leaves the preview on the slide you stopped at. Moving the pointer shows a small control bar with the slide position and the elapsed time.
+
+With a second display connected, the slides go to that display and this Mac's display shows a presenter view: the current slide, the next slide, speaker notes, the time, and a timer that starts with the presentation. *X* swaps the two displays. With one display, *N* switches between the full-screen slide and the presenter view, which is useful for rehearsing. *T* pauses or resumes the timer, *R* resets it, and *+* and *−* change the size of the notes. Speaker notes come from headings under a slide that have =SLIDE_ROLE: note= (see the language reference). Switching to another app keeps the slides open underneath it. The same play button presents any PDF opened in Celorga, without notes.
+
 * Finding files on this Mac
 
 Choose *This Mac* in Search (=Cmd-Shift-F=) to find any file or folder on the Mac by name, not just the files in your corpus. It works even when Spotlight is turned off.

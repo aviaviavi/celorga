@@ -1778,7 +1778,14 @@ struct KeyboardShortcutsView: View {
             ShortcutHelpItem(keys: "← / Page Up / ⇧Space", action: "Previous slide"),
             ShortcutHelpItem(keys: "→ / Page Down / Space", action: "Next slide"),
             ShortcutHelpItem(keys: "Home / End", action: "First / last slide"),
-            ShortcutHelpItem(keys: "⌘+ / ⌘−", action: "Zoom in / out")
+            ShortcutHelpItem(keys: "⌘+ / ⌘−", action: "Zoom in / out"),
+            ShortcutHelpItem(keys: "⇧⌘Return", action: "Present full screen"),
+            ShortcutHelpItem(keys: "Esc", action: "End the presentation"),
+            ShortcutHelpItem(keys: "Number, Return", action: "Go to a slide while presenting"),
+            ShortcutHelpItem(keys: "B", action: "Black out the slides while presenting"),
+            ShortcutHelpItem(keys: "N", action: "Speaker notes, next slide, and timer"),
+            ShortcutHelpItem(keys: "T / R", action: "Pause / reset the timer"),
+            ShortcutHelpItem(keys: "X", action: "Swap displays while presenting")
           ])
 
           ShortcutSection(title: "Editing", shortcuts: [

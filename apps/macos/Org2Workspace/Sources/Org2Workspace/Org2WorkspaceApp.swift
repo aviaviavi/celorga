@@ -258,6 +258,12 @@ struct Org2WorkspaceApp: App {
         if store.showsSlideActions {
           Divider()
 
+          Button("Present Slides") {
+            store.presentSlides()
+          }
+          .keyboardShortcut(.return, modifiers: [.command, .shift])
+          .disabled(!store.canPresentSlides)
+
           Button("Export Slides as PDF...") {
             Task { await store.exportSlides(format: .pdf) }
           }
