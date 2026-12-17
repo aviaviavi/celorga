@@ -115,6 +115,7 @@ import type {
   PropertyDrawerNode,
 } from "./ast.js";
 import { brandEnv, brandProperty, nameAliases, withNameAliases } from "./brandNames.js";
+import { isEncodedDataOrgText } from "./encodedData.js";
 
 function org2PackageVersion(): string {
   const packageUrl = new URL("../package.json", import.meta.url);
@@ -10108,7 +10109,8 @@ Flags:
   --dir DIR         Root directory to scan
   --recursive       Recurse into subdirectories
   --format text|json Output format
-  --apply           Write missing file IDs`;
+  --apply           Write missing file IDs (files that hold only encoded
+                    data, such as a hex-encoded image, are skipped)`;
     } else if (options.roamAction === "backlinks") {
       text = `celorga roam backlinks
 
@@ -11015,11 +11017,16 @@ Flags:
 
     const allFiles = listOrgLikeFiles(dir, recursive, includeArchives);
     const missing: string[] = [];
+    // Encoded-data files (such as a hex screenshot a deck reads by line)
+    // get no ID drawer: it would move the data their reader expects.
+    const skippedEncodedData: string[] = [];
 
     for (const filePath of allFiles) {
       try {
         const raw = fs.readFileSync(filePath, "utf8");
-        if (!hasFileId(raw)) missing.push(filePath);
+        if (hasFileId(raw)) continue;
+        if (isEncodedDataOrgText(raw)) skippedEncodedData.push(filePath);
+        else missing.push(filePath);
       } catch {
         // ignore unreadable
       }
@@ -11054,6 +11061,7 @@ Flags:
             scanned: allFiles.length,
             missingFileIdCount: missing.length,
             missingFileIds: missing,
+            skippedEncodedDataFiles: skippedEncodedData,
             applied: roamApply,
             appliedCount: applied,
           },
@@ -11067,7 +11075,8 @@ Flags:
       }
       console.error(
         `celorga roam db-sync: scanned ${allFiles.length} file(s); ${missing.length} missing file-level IDs` +
-          (roamApply ? `; applied IDs to ${applied} file(s)` : "")
+          (roamApply ? `; applied IDs to ${applied} file(s)` : "") +
+          (skippedEncodedData.length > 0 ? `; skipped ${skippedEncodedData.length} encoded-data file(s)` : "")
       );
     }
 
