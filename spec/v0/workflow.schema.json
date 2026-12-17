@@ -14,6 +14,19 @@
     "destinationRef": { "type": "string", "minLength": 1 },
     "model": { "type": "string", "minLength": 1, "pattern": "^[^\\r\\n]+$" },
     "reasoningEffort": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$" },
+    "notify": {
+      "type": "object",
+      "required": ["mode"],
+      "properties": {
+        "mode": { "enum": ["every-run", "on-change", "needs-me"] },
+        "consecutiveFailures": { "type": "integer", "minimum": 1, "maximum": 100 },
+        "failureRate": { "type": "number", "minimum": 1, "maximum": 100 },
+        "window": { "type": "integer", "minimum": 2, "maximum": 200 },
+        "stoppedAfterIntervals": { "type": "integer", "minimum": 1, "maximum": 100 },
+        "recovered": { "type": "boolean" },
+        "tellMeWhen": { "type": "string", "minLength": 1, "maxLength": 2000 }
+      }
+    },
     "capabilities": { "type": "array", "items": { "type": "string" }, "uniqueItems": true },
     "riskClass": { "enum": ["read-only", "local-draft", "canonical-write", "external-action", "high-impact"] },
     "inputs": { "type": "array" },

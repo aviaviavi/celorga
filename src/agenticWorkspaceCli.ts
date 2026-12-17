@@ -82,6 +82,9 @@ import {
   workflowScheduleOccurrences,
   WORKFLOW_SCHEDULE_WHEN_BLOCKED,
   WORKFLOW_SCHEDULE_WHEN_RUNNING,
+  WORKFLOW_NOTIFY_MODES,
+  workflowNotifySettings,
+  type WorkflowNotify,
   WORKFLOW_PULL_REQUEST_EVENTS,
   WORKFLOW_SIGNAL_TRIGGER_TYPES,
   isSignalTrigger,
@@ -90,6 +93,7 @@ import {
   workflowSignalsById,
   type WorkflowTrigger,
 } from "./agentWorkflow.js";
+import { markWorkflowHealthAnnounced, renderWorkflowHealthText, workflowHealthReport } from "./workflowHealth.js";
 import { observeTodoStateTransitions, pollGithubPullRequests } from "./workflowEventTriggers.js";
 import { artifactRebuildPlan, buildArtifactGraph, loadArtifactDeclarations, MEETING_TO_CONTROLLED_EXECUTION_WORKFLOW, saveArtifactGraph } from "./artifactPipeline.js";
 import { discoverMcpClient, loadMcpClients, saveMcpClients, serveMcp, writeMcpSnapshot } from "./mcpRuntime.js";
@@ -323,8 +327,8 @@ const HELP = `Agentic workspace commands:
   celorga run approval-resolve --decision-key PROVIDER_KEY [--json]
   celorga run approval-reconcile [--apply] [--json]
   celorga review list [--status pending] | celorga review show RUN
-  celorga workflow list|show|validate|create|save|run|due|start-todo|observe|poll|triggers|trigger-set|trigger-remove|signal|gate|activate|pause|draft|schedule|delete|migrate|package|corpus-template|install-builtin
-  celorga workflow create ID --title TEXT --prompt TEXT --destination-ref ID [--model ID] [--reasoning-effort LEVEL] [--agent-ref ID] [--schedule EXPR --timezone IANA]
+  celorga workflow list|show|validate|create|save|run|due|start-todo|observe|poll|triggers|trigger-set|trigger-remove|signal|gate|activate|pause|draft|schedule|notify|health|delete|migrate|package|corpus-template|install-builtin
+  celorga workflow create ID --title TEXT --prompt TEXT --destination-ref ID [--model ID] [--reasoning-effort LEVEL] [--agent-ref ID] [--schedule EXPR --timezone IANA] [--notify every-run|on-change|needs-me]
   celorga workflow due [--host-ref HOST] [--now ISO_TIMESTAMP] [--dir CORPUS] [--json]
     Lists due schedule occurrences and todo-state/pull-request triggers whose recorded signals are ready (after any coalesce window),
     plus scheduledTodoStarts: opted-in TODOs (:AGENT_START: scheduled) whose SCHEDULED time has passed.
@@ -338,7 +342,19 @@ const HELP = `Agentic workspace commands:
     Deterministically compares headings with the last observed snapshot and proposes todo-state signals. The first observation records a baseline. Preview by default.
   celorga workflow poll --source github [--workflow ID] [--host-ref HOST] [--now ISO] [--apply] [--dir CORPUS] [--json]
     Reads pull-request activity through your existing \`gh\` CLI login (no token is stored) and proposes pull-request signals. Preview by default; --apply records signals and advances cursors.
-  celorga workflow schedule ID --cron EXPR [--timezone IANA] [--destination-ref ID] [--model ID|--clear-model] [--reasoning-effort LEVEL|--clear-reasoning-effort] [--when-blocked continue|wait] [--when-running continue|wait] | --disable
+  celorga workflow schedule ID --cron EXPR [--timezone IANA] [--destination-ref ID] [--model ID|--clear-model] [--reasoning-effort LEVEL|--clear-reasoning-effort] [--when-blocked continue|wait] [--when-running continue|wait] [--notify every-run|on-change|needs-me] | --disable
+  celorga workflow notify ID [--mode every-run|on-change|needs-me] [--failures N] [--failure-rate PERCENT] [--window N] [--stopped-after N] [--recovered on|off] [--tell-me-when TEXT|--clear-tell-me-when]
+    When the automation's runs notify you. every-run (the default) notifies for each run. on-change keeps runs silent and reports
+    a change in health: failing after N failed runs in a row (3) or more than PERCENT (30) of the last WINDOW (20) runs, stopped
+    after an active schedule missed N occurrences (3), and, with --recovered on, healthy again. needs-me reports no health changes.
+    In both quiet modes a run notifies when its reply ends with a line \`ORG2_NOTIFY: reason\`, when it is blocked, or when it
+    requests an approval. --tell-me-when adds what you want to hear about to the run's prompt. With no flags, prints the settings.
+  celorga workflow health [ID] [--quiet-only] [--now ISO] [--dir CORPUS] [--json]
+    Read-only: each automation's health (healthy, failing, or stopped) replayed from its finished runs and schedule, with the
+    reason, the latest failed runs, and any health notice not yet announced. --quiet-only reports only automations whose
+    runs are silent, and reads no run history when there are none.
+  celorga workflow health --mark-announced WORKFLOW_ID=FINGERPRINT [--mark-announced ...] [--host-ref HOST] [--apply] [--dir CORPUS] [--json]
+    Records that a pending health notice was delivered so it is not sent again. Preview by default.
   celorga workflow delete ID [--apply]
   celorga artifact graph --manifest FILE | celorga artifact rebuild --manifest FILE
   celorga runtime init|show|select|verify-paths
@@ -1802,6 +1818,37 @@ function reviewCommand(parsed: ParsedArgs): void {
   throw new Error(`unknown review action: ${action}`);
 }
 
+/** Notification settings from CLI flags, layered over the workflow's current ones. */
+function notifyFromFlags(parsed: ParsedArgs, previous: WorkflowNotify | undefined, modeFlag: "mode" | "notify"): WorkflowNotify | undefined {
+  const mode = optionalChoice(flag(parsed, modeFlag), WORKFLOW_NOTIFY_MODES, `workflow --${modeFlag}`);
+  const failures = integerFlag(parsed, "failures", 1);
+  const window = integerFlag(parsed, "window", 1);
+  const stoppedAfter = integerFlag(parsed, "stopped-after", 1);
+  const rateRaw = flag(parsed, "failure-rate");
+  const failureRate = rateRaw === undefined ? undefined : Number(rateRaw.replace(/%$/u, ""));
+  if (failureRate !== undefined && !Number.isFinite(failureRate)) throw new Error(`--failure-rate must be a percentage from 1 to 100: ${rateRaw}`);
+  const recovered = optionalChoice(flag(parsed, "recovered"), ["on", "off"] as const, "workflow notify --recovered");
+  const tellMeWhen = flag(parsed, "tell-me-when");
+  const clearTellMeWhen = parsed.flags.has("clear-tell-me-when");
+  if (tellMeWhen !== undefined && clearTellMeWhen) throw new Error("workflow notify accepts either --tell-me-when or --clear-tell-me-when, not both");
+  if (tellMeWhen !== undefined && (tellMeWhen === "true" || !tellMeWhen.trim())) throw new Error("--tell-me-when requires text");
+  const changed = mode !== undefined || failures !== undefined || window !== undefined || stoppedAfter !== undefined
+    || failureRate !== undefined || recovered !== undefined || tellMeWhen !== undefined || clearTellMeWhen;
+  if (!changed) return previous;
+  const next: WorkflowNotify = {
+    ...(previous || {}),
+    mode: mode ?? previous?.mode ?? "every-run",
+    ...(failures !== undefined ? { consecutiveFailures: failures } : {}),
+    ...(failureRate !== undefined ? { failureRate } : {}),
+    ...(window !== undefined ? { window } : {}),
+    ...(stoppedAfter !== undefined ? { stoppedAfterIntervals: stoppedAfter } : {}),
+    ...(recovered !== undefined ? { recovered: recovered === "on" } : {}),
+    ...(tellMeWhen !== undefined ? { tellMeWhen: tellMeWhen.trim() } : {}),
+  };
+  if (clearTellMeWhen) delete next.tellMeWhen;
+  return next;
+}
+
 function workflowCommand(parsed: ParsedArgs): void {
   const action = parsed.positional[0] || "list"; const corpus = root(parsed);
   if (action === "list") {
@@ -1832,6 +1879,7 @@ function workflowCommand(parsed: ParsedArgs): void {
       schedule,
       timezone: flag(parsed, "timezone") || flag(parsed, "tz"),
       state: optionalChoice(flag(parsed, "state"), ["draft", "active", "paused"] as const, "workflow state"),
+      notify: notifyFromFlags(parsed, undefined, "notify"),
       now: flag(parsed, "now"),
     });
     const file = saveWorkflow(corpus, workflow, { expectedRevision: null });
@@ -1982,6 +2030,34 @@ function workflowCommand(parsed: ParsedArgs): void {
     ].join("\n"));
     return;
   }
+  if (action === "health") {
+    const now = flag(parsed, "now") ? new Date(flag(parsed, "now")!) : new Date();
+    if (Number.isNaN(now.getTime())) throw new Error(`invalid timestamp: ${flag(parsed, "now")}`);
+    if (enabled(parsed, "mark-announced")) {
+      const owner = automationHostRef(corpus);
+      const requestingHost = flag(parsed, "host-ref") || owner;
+      if (owner !== requestingHost) {
+        output(parsed, { schema: "org2:workflow-health-announced-result:v1", applied: false, status: "not-owner", hostRef: owner, marked: [], skipped: [] }, `Automations are owned by ${owner}.`);
+        return;
+      }
+      const requests = [...flags(parsed, "mark-announced"), ...flags(parsed, "fingerprint")].filter((item) => item !== "true").map((item) => {
+        const at = item.indexOf("=");
+        if (at < 1 || at === item.length - 1) throw new Error("--mark-announced takes WORKFLOW_ID=FINGERPRINT");
+        return { workflowId: item.slice(0, at), fingerprint: item.slice(at + 1) };
+      });
+      if (!requests.length) throw new Error("--mark-announced takes WORKFLOW_ID=FINGERPRINT");
+      const result = markWorkflowHealthAnnounced(corpus, requests, { now, apply: enabled(parsed, "apply") });
+      output(parsed, result, [
+        ...result.marked.map((item) => `${result.applied ? "announced" : "would record"}\t${item.workflowId}\t${item.state}`),
+        ...result.skipped.map((item) => `skipped\t${item.workflowId}\t${item.reason}`),
+        ...(!result.applied && result.marked.length ? ["Run again with --apply to record it."] : []),
+      ].join("\n") || "Nothing to record.");
+      return;
+    }
+    const report = workflowHealthReport(corpus, { now, workflowId: parsed.positional[1], quietOnly: enabled(parsed, "quiet-only") });
+    output(parsed, report, renderWorkflowHealthText(report));
+    return;
+  }
   const id = required(parsed.positional[1], `workflow id is required for ${action}`);
   if (action === "save") { const run = loadAgentRun(corpus, id); const workflow = workflowFromRun(run, { id: flag(parsed, "id"), title: flag(parsed, "title"), version: flag(parsed, "version") }); const file = saveWorkflow(corpus, workflow, { expectedRevision: null }); output(parsed, { workflow, file }, `saved ${workflow.id}@${workflow.version}`); return; }
   if (action === "delete") {
@@ -2020,6 +2096,7 @@ function workflowCommand(parsed: ParsedArgs): void {
     if (!disabled && !cron) throw new Error("workflow schedule requires --cron EXPR or --disable");
     if (model && clearModel) throw new Error("workflow schedule accepts either --model or --clear-model, not both");
     if (reasoningEffort && clearReasoningEffort) throw new Error("workflow schedule accepts either --reasoning-effort or --clear-reasoning-effort, not both");
+    const notifyMode = optionalChoice(flag(parsed, "notify"), WORKFLOW_NOTIFY_MODES, "workflow schedule --notify");
     const updated = updateWorkflow(corpus, id, (item) => {
       const scheduleIds = new Set<string>([WORKFLOW_SCHEDULE_TRIGGER_ID, ...LEGACY_WORKFLOW_SCHEDULE_TRIGGER_IDS]);
       const triggers = item.triggers.filter((trigger) => !scheduleIds.has(trigger.id));
@@ -2052,9 +2129,28 @@ function workflowCommand(parsed: ParsedArgs): void {
         ...(clearModel ? { model: undefined } : {}),
         ...(reasoningEffort ? { reasoningEffort: reasoningEffort.trim() } : {}),
         ...(clearReasoningEffort ? { reasoningEffort: undefined } : {}),
+        ...(notifyMode ? { notify: { ...(item.notify || {}), mode: notifyMode } } : {}),
       };
     });
     output(parsed, updated, disabled ? `${id}: schedule disabled` : `${id}: scheduled ${cron}`);
+    return;
+  }
+  if (action === "notify") {
+    const changes = ["mode", "failures", "failure-rate", "window", "stopped-after", "recovered", "tell-me-when", "clear-tell-me-when"].some((name) => parsed.flags.has(name));
+    if (!changes) {
+      const settings = workflowNotifySettings(workflow);
+      output(parsed, { workflow: id, notify: settings }, [
+        `${id}: notify ${settings.mode}`,
+        `failing after ${settings.consecutiveFailures} failed runs in a row, or more than ${settings.failureRate}% of the last ${settings.window} runs`,
+        `stopped after ${settings.stoppedAfterIntervals} missed scheduled runs`,
+        `recovered notices ${settings.recovered ? "on" : "off"}`,
+        ...(settings.tellMeWhen ? [`tell me when: ${settings.tellMeWhen}`] : []),
+      ].join("\n"));
+      return;
+    }
+    const updated = updateWorkflow(corpus, id, (item) => ({ ...item, notify: notifyFromFlags(parsed, item.notify, "mode") }));
+    const settings = workflowNotifySettings(updated.workflow);
+    output(parsed, { ...updated, notify: settings }, `${id}: notify ${settings.mode}`);
     return;
   }
   if (action === "package") { output(parsed, packagedWorkflowManifest(workflow)); return; }

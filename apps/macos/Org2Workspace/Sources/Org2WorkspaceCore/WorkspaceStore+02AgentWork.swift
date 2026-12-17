@@ -1880,7 +1880,10 @@ extension WorkspaceStore {
   ) async {
     guard let runID = automationRunIDsByThreadID.removeValue(forKey: threadID),
           let corpusRoot
-    else { return }
+    else {
+      quietedAutomationReplyThreadIDs.remove(threadID)
+      return
+    }
     let normalizedReply = String(
       reply.trimmingCharacters(in: .whitespacesAndNewlines).prefix(8_000)
     )
@@ -1896,6 +1899,11 @@ extension WorkspaceStore {
       "--dir", corpusRoot.path,
       "--json"
     ])
+    // A run that stopped on the person interrupts in every notification mode.
+    if let status = currentRun?.status, ["blocked", "waiting-approval"].contains(status) {
+      raiseQuietedAutomationReply(in: threadID)
+    }
+    quietedAutomationReplyThreadIDs.remove(threadID)
     // A successful transport reply is not proof that the delegated sweep ran.
     // Honor the executor's explicit terminal failure even if its host-local run
     // mutation has not yet synchronized back to this scheduler's corpus.
@@ -1918,8 +1926,250 @@ extension WorkspaceStore {
   }
 
   func failAgentAutomationThread(threadID: UUID, reason: String) async {
+    settleQuietAutomationThreadAfterFailure(threadID)
     guard let runID = automationRunIDsByThreadID.removeValue(forKey: threadID) else { return }
     await failAgentAutomationRun(runID, reason: reason)
+  }
+
+  // MARK: - Quiet automations
+
+  /// Whether a reply belongs to a quiet automation run and does not ask for
+  /// the person. Such a reply is recorded without an unread count, a sound, or
+  /// a push, and its chat settles in the same update. A chat the person has
+  /// selected is being watched, so it behaves normally.
+  func isQuietAutomationReply(
+    _ reply: String,
+    messages: [AIChatMessage],
+    in threadID: UUID,
+    transcriptURL: URL
+  ) -> Bool {
+    guard selectedAIChatThreadID != threadID || !isActiveAIChatTranscript(transcriptURL),
+          let thread = aiChatThread(threadID, transcriptURL: transcriptURL),
+          !thread.isSharedRoom,
+          AutomationQuietRun.mode(in: messages) != nil
+    else { return false }
+    return AutomationQuietRun.notifyRequest(in: reply) == nil
+  }
+
+  /// Notifies for a reply that was first recorded silently: reopens its chat,
+  /// counts the reply unread, and runs the normal sound and push path.
+  func raiseQuietedAutomationReply(in threadID: UUID) {
+    guard quietedAutomationReplyThreadIDs.contains(threadID),
+          let current = aiChatThreads.first(where: { $0.id == threadID }),
+          let reply = current.messages.last(where: { $0.role == .assistant })
+    else { return }
+    if current.isSettled { reopenAIChatThread(threadID) }
+    guard let index = aiChatThreads.firstIndex(where: { $0.id == threadID }) else { return }
+    let isThreadOpen = selectedSurface == .aiChat && selectedAIChatThreadID == threadID
+    var threads = aiChatThreads
+    if !isThreadOpen {
+      threads[index] = threads[index].replacingAIChatMetadata(
+        unreadMessageCount: threads[index].unreadMessageCount + 1
+      )
+      aiChatThreads = Self.sortedAIChatThreadsForDisplay(threads)
+      scheduleAIChatTranscriptPersistenceAfterInteraction()
+    }
+    if aiChatMessageSound != .off { aiChatIncomingMessageSoundPlayer() }
+    aiChatIncomingMessageHandler(threads[index], [reply])
+  }
+
+  /// A failed turn leaves its chat open with a warning. For a quiet
+  /// automation the failure is reported through the automation's health, so
+  /// the chat settles as read and keeps its failure for the record.
+  func settleQuietAutomationThreadAfterFailure(_ threadID: UUID) {
+    guard selectedAIChatThreadID != threadID,
+          let index = aiChatThreads.firstIndex(where: { $0.id == threadID })
+    else { return }
+    let thread = aiChatThreads[index]
+    guard !thread.isSettled, !thread.isSharedRoom, thread.pendingTurn == nil,
+          AutomationQuietRun.mode(in: thread.messages) != nil
+    else { return }
+    var threads = aiChatThreads
+    threads[index] = thread.replacingAIChatMetadata(
+      isArchived: true,
+      settledAt: .some(Date()),
+      unreadMessageCount: 0
+    )
+    aiChatReadState.markRead(threads[index], transcriptURL: aiChatTranscriptURL)
+    aiChatThreads = Self.sortedAIChatThreadsForDisplay(threads)
+    scheduleAIChatTranscriptPersistenceAfterInteraction()
+  }
+
+  public func agentWorkflowHealth(for workflowID: AgentWorkflowItem.ID) -> AgentWorkflowHealthItem? {
+    guard agentWorkflowHealthCorpusPath == corpusRoot?.path else { return nil }
+    return agentWorkflowHealthByID[workflowID]
+  }
+
+  /// Saves when an automation's runs notify. Absent thresholds keep the
+  /// values already in the workflow file.
+  public func setAgentWorkflowNotify(
+    _ workflow: AgentWorkflowItem,
+    mode: AgentWorkflowNotifyMode,
+    consecutiveFailures: Int? = nil,
+    failureRate: Double? = nil,
+    window: Int? = nil,
+    stoppedAfterIntervals: Int? = nil,
+    recovered: Bool? = nil,
+    tellMeWhen: String? = nil
+  ) async -> Bool {
+    guard let corpusRoot else {
+      errorText = "Choose a corpus before changing an automation."
+      return false
+    }
+    guard !mutatingAgentWorkflowIDs.contains(workflow.id) else {
+      errorText = "This automation is already being updated."
+      return false
+    }
+    errorText = nil
+    mutatingAgentWorkflowIDs.insert(workflow.id)
+    defer { mutatingAgentWorkflowIDs.remove(workflow.id) }
+    do {
+      var arguments = ["workflow", "notify", workflow.id, "--mode", mode.rawValue, "--dir", corpusRoot.path, "--json"]
+      if let consecutiveFailures { arguments += ["--failures", String(consecutiveFailures)] }
+      if let failureRate { arguments += ["--failure-rate", String(Int(failureRate.rounded()))] }
+      if let window { arguments += ["--window", String(window)] }
+      if let stoppedAfterIntervals { arguments += ["--stopped-after", String(stoppedAfterIntervals)] }
+      if let recovered { arguments += ["--recovered", recovered ? "on" : "off"] }
+      if let tellMeWhen {
+        let text = tellMeWhen.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.isEmpty {
+          if workflow.notify?.tellMeWhen != nil { arguments.append("--clear-tell-me-when") }
+        } else {
+          arguments.append("--tell-me-when=\(text)")
+        }
+      }
+      _ = try await cli.run(arguments)
+      await refreshAgentWorkflows()
+      statusText = "\(workflow.title): notify \(mode.title.lowercased())"
+      if let refreshed = agentWorkflows.first(where: { $0.id == workflow.id }) { selectAgentWorkflow(refreshed) }
+      lastAutomationHealthCheckAt = nil
+      return true
+    } catch {
+      errorText = error.localizedDescription
+      statusText = "Automation update failed"
+      return false
+    }
+  }
+
+  static let automationHealthCheckInterval: TimeInterval = 5 * 60
+
+  /// Loads automation health for the Automations list. Reads only.
+  @discardableResult
+  public func refreshAgentWorkflowHealth(
+    now: Date = Date(),
+    quietOnly: Bool = false
+  ) async -> AgentWorkflowHealthPayload? {
+    guard let corpusRoot else { return nil }
+    let formatter = ISO8601DateFormatter()
+    formatter.formatOptions = [.withInternetDateTime]
+    var arguments = ["workflow", "health", "--now", formatter.string(from: now), "--dir", corpusRoot.path, "--json"]
+    if quietOnly { arguments.append("--quiet-only") }
+    guard let payload: AgentWorkflowHealthPayload = try? await cli.runJSON(arguments),
+          self.corpusRoot?.path == corpusRoot.path
+    else { return nil }
+    let loaded = Dictionary(payload.workflows.map { ($0.workflowId, $0) }, uniquingKeysWith: { _, latest in latest })
+    if agentWorkflowHealthCorpusPath != corpusRoot.path {
+      agentWorkflowHealthCorpusPath = corpusRoot.path
+      agentWorkflowHealthByID = loaded
+    } else if quietOnly {
+      // A quiet-only read leaves the health of other automations as last loaded.
+      let merged = agentWorkflowHealthByID.merging(loaded) { _, latest in latest }
+      if merged != agentWorkflowHealthByID { agentWorkflowHealthByID = merged }
+    } else if loaded != agentWorkflowHealthByID {
+      agentWorkflowHealthByID = loaded
+    }
+    return payload
+  }
+
+  /// Posts each health change of a quiet automation once, as a chat message
+  /// that notifies as usual. Only the automation host announces; the runtime
+  /// decides what is pending and records what was announced.
+  func checkAgentAutomationHealth(now: Date = Date(), force: Bool = false) async {
+    guard isAutomationSchedulerActive, let corpusRoot else { return }
+    if !force,
+       let last = lastAutomationHealthCheckAt,
+       now.timeIntervalSince(last) < Self.automationHealthCheckInterval {
+      return
+    }
+    lastAutomationHealthCheckAt = now
+    guard let payload = await refreshAgentWorkflowHealth(now: now, quietOnly: true),
+          payload.hostRef == automationHostRef
+    else { return }
+    let formatter = ISO8601DateFormatter()
+    formatter.formatOptions = [.withInternetDateTime]
+    for notice in payload.notices {
+      let key = "\(corpusRoot.path)\n\(notice.workflowId)\n\(notice.fingerprint)"
+      if notice.post, !postedAutomationHealthNoticeKeys.contains(key) {
+        let title = payload.workflows.first(where: { $0.workflowId == notice.workflowId })?.title
+        guard await postAgentAutomationHealthNotice(notice, workflowTitle: title) else { continue }
+        postedAutomationHealthNoticeKeys.insert(key)
+      }
+      _ = try? await cli.run([
+        "workflow", "health",
+        "--mark-announced", "\(notice.workflowId)=\(notice.fingerprint)",
+        "--host-ref", automationHostRef,
+        "--now", formatter.string(from: now),
+        "--apply",
+        "--dir", corpusRoot.path,
+        "--json"
+      ])
+    }
+  }
+
+  nonisolated static func automationHealthThreadSessionKey(workflowID: String, agentID: String) -> String {
+    agentScopedOpenClawSessionKey("org2-automation-health:\(workflowID)", agentID: agentID)
+  }
+
+  /// Appends a health notice to the automation's health chat, creating the
+  /// chat on first use and reopening it when settled. Replying there reaches
+  /// the automation's own AI destination.
+  func postAgentAutomationHealthNotice(
+    _ notice: AgentWorkflowHealthNotice,
+    workflowTitle: String? = nil
+  ) async -> Bool {
+    let workflow = agentWorkflows.first(where: { $0.id == notice.workflowId })
+    let sessionKey = Self.automationHealthThreadSessionKey(
+      workflowID: notice.workflowId,
+      agentID: openClawAgentID
+    )
+    let threadID: UUID
+    if let existing = aiChatThreads.first(where: { $0.sessionKey == sessionKey }) {
+      guard await hydrateAIChatThreadIfNeeded(existing.id) != nil else { return false }
+      if existing.isSettled { reopenAIChatThread(existing.id) }
+      threadID = existing.id
+    } else {
+      guard let destination = resolvedAutomationDestination(workflow?.destinationRef) ?? defaultRunDestination
+      else { return false }
+      threadID = createAIChatThread(
+        title: "Automation health: \(workflowTitle ?? workflow?.title ?? notice.workflowId)",
+        statusText: "",
+        sessionKey: sessionKey,
+        runtime: destination.runtime,
+        destinationID: destination.id,
+        inheritsChatConfiguration: false,
+        defersPersistence: true,
+        selectsThread: false
+      ).id
+    }
+    guard let current = aiChatThreads.first(where: { $0.id == threadID }) else { return false }
+    let message = AIChatMessage(
+      role: .assistant,
+      content: notice.body,
+      authorRuntime: current.runtime,
+      authorLabel: "Celorga",
+      provenance: AIChatMessageProvenance(
+        originClient: .automation,
+        receivedByHostRef: aiChatHostIdentity.ref,
+        receivedByHostName: aiChatHostIdentity.name
+      )
+    )
+    updateAIChatThread(
+      threadID,
+      messages: current.messages + [message],
+      notifiesForNewAssistantMessages: true,
+      shouldPersist: true
+    )
+    return true
   }
 
   public func syncAgentWorkflowsWithOpenClaw() async throws {

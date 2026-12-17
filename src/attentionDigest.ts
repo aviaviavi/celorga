@@ -26,6 +26,8 @@ import { guardedWriteFile, readGuardedFile } from "./guardedFile.js";
 import { ACTIVITY_ATTENTION_WINDOW_SECONDS } from "./activityState.js";
 import { isOpenClawThreadSettled, loadOpenClawThreadState, openClawDateMilliseconds, type OpenClawChatThreadRecord } from "./openClawThreadState.js";
 import { coordinateWorkspace, type CoordinatorCorpus, type CoordinatorEvidence, type CoordinatorItem } from "./workspaceCoordinator.js";
+import { loadAgentRun } from "./agentRun.js";
+import { workflowHealthReport, type WorkflowHealth } from "./workflowHealth.js";
 
 export const ATTENTION_DIGEST_SCHEMA = "org2:attention-digest:v1" as const;
 export const ATTENTION_DELIVERED_SCHEMA = "org2:attention-delivered:v1" as const;
@@ -226,7 +228,69 @@ function coordinatorEvidence(root: string, evidence: CoordinatorEvidence[]): Att
   return result;
 }
 
-function coordinatorItems(corpus: CoordinatorCorpus, needsYou: CoordinatorItem[], stuck: CoordinatorItem[]): Omit<AttentionItem, "delivered">[] {
+/**
+ * Automations that do not notify for each run. Their failed runs and failed
+ * turns are left out of the digest; an automation that notifies on change
+ * contributes one item for its failing or stopped state instead.
+ */
+interface QuietAutomations {
+  workflowIds: Set<string>;
+  health: WorkflowHealth[];
+  /** Whether a run belongs to a quiet automation, remembered per run. */
+  ownsRun: (runId: string) => boolean;
+}
+
+function quietAutomations(root: string, now: Date): QuietAutomations | null {
+  let health: WorkflowHealth[];
+  try { health = workflowHealthReport(root, { now, quietOnly: true }).workflows; } catch { return null; }
+  if (!health.length) return null;
+  const workflowIds = new Set(health.map((item) => item.workflowId));
+  const known = new Map<string, boolean>();
+  return {
+    workflowIds,
+    health,
+    ownsRun: (runId) => {
+      let owned = known.get(runId);
+      if (owned === undefined) {
+        try { owned = workflowIds.has(loadAgentRun(root, runId).workflowId ?? ""); } catch { owned = false; }
+        known.set(runId, owned);
+      }
+      return owned;
+    },
+  };
+}
+
+function isQuietAutomationItem(item: CoordinatorItem, quiet: QuietAutomations | null): boolean {
+  if (!quiet) return false;
+  if (item.related.some((related) => related.kind === "workflow" && quiet.workflowIds.has(related.id))) return true;
+  return item.kind === "thread" && item.related.some((related) => related.kind === "run" && quiet.ownsRun(related.id));
+}
+
+function workflowHealthItems(corpus: CoordinatorCorpus, quiet: QuietAutomations | null): Omit<AttentionItem, "delivered">[] {
+  if (!quiet) return [];
+  const dir = `--dir ${shellQuote(corpus.root)}`;
+  return quiet.health
+    .filter((health) => health.notify.mode === "on-change" && health.state !== "healthy")
+    .map((health) => ({
+      // The state and its start identify the item, so one failing or stopped
+      // episode is delivered once and a new episode is delivered again. It
+      // carries no `at`: a state that persists is current however old its start.
+      fingerprint: fingerprint(["workflow-health", corpus.id, health.workflowId, health.state, health.since ?? null]),
+      category: "failed" as const,
+      title: health.title,
+      summary: clip(health.summary),
+      corpus: { id: corpus.id, root: corpus.root },
+      ref: `workflow:${health.workflowId}`,
+      evidence: [
+        { kind: "workflow" as const, ref: `workflow:${health.workflowId}`, detail: health.reason },
+        ...health.recentFailures.map((failure) => ({ kind: "run" as const, ref: `run:${failure.runId}`, ...(failure.failure ? { detail: failure.failure } : {}) })),
+      ],
+      tags: [],
+      command: `celorga workflow health ${health.workflowId} ${dir}`,
+    }));
+}
+
+function coordinatorItems(corpus: CoordinatorCorpus, needsYou: CoordinatorItem[], stuck: CoordinatorItem[], quiet: QuietAutomations | null = null): Omit<AttentionItem, "delivered">[] {
   const root = corpus.root;
   const dir = `--dir ${shellQuote(root)}`;
   const items: Omit<AttentionItem, "delivered">[] = [];
@@ -254,6 +318,9 @@ function coordinatorItems(corpus: CoordinatorCorpus, needsYou: CoordinatorItem[]
         command: `celorga review show ${item.id} ${dir}`,
       });
     } else if (item.kind === "thread" && REPLY_REASONS.has(item.reasonCode)) {
+      // A quiet run's failed or stopped turn is reported through the automation's
+      // health. Its unread reply is not filtered: the run asked for the person.
+      if ((item.reasonCode === "delivery-failed" || item.reasonCode === "turn-interrupted") && isQuietAutomationItem(item, quiet)) continue;
       const messageId = item.blocking.find((blocker) => blocker.messageId)?.messageId;
       items.push({
         fingerprint: fingerprint(["reply", corpus.id, item.id.toLowerCase(), item.reasonCode, messageId ?? at ?? null]),
@@ -274,6 +341,7 @@ function coordinatorItems(corpus: CoordinatorCorpus, needsYou: CoordinatorItem[]
   }
   for (const item of stuck) {
     if (item.kind !== "run" || item.state !== "failed") continue;
+    if (isQuietAutomationItem(item, quiet)) continue;
     const at = item.lastSignal?.at;
     items.push({
       fingerprint: fingerprint(["failed", corpus.id, item.id, item.summary, at ?? null]),
@@ -466,7 +534,9 @@ export async function buildAttentionDigest(options: AttentionDigestOptions = {})
       } else collected.push(...approvalItems(corpus, approvals as ApprovalsPayload));
     }
     const needsYou = coordination.needsYou.filter((item) => item.corpus.id === corpus.id);
-    collected.push(...coordinatorItems(corpus, needsYou, coordination.stuck.filter((item) => item.corpus.id === corpus.id)));
+    const quietWorkflows = quietAutomations(corpus.root, now);
+    collected.push(...coordinatorItems(corpus, needsYou, coordination.stuck.filter((item) => item.corpus.id === corpus.id), quietWorkflows));
+    collected.push(...workflowHealthItems(corpus, quietWorkflows));
     if (preferences.categories.includes("reply")) {
       const reportedThreads = new Set(needsYou.filter((item) => item.kind === "thread").map((item) => item.id.toLowerCase()));
       collected.push(...unreadReplyItems(corpus, now, reportedThreads));

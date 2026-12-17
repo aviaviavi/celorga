@@ -2153,7 +2153,8 @@ extension WorkspaceStore {
     transcriptURL: URL? = nil,
     shouldPersist: Bool = false,
     pendingTurnUpdate: AIChatPendingTurnUpdate = .preserve,
-    recordsMessageMutation: Bool = true
+    recordsMessageMutation: Bool = true,
+    settlesAsRead: Bool = false
   ) {
     let targetTranscriptURL = transcriptURL ?? aiChatTranscriptURL
     guard let current = aiChatThread(
@@ -2167,14 +2168,24 @@ extension WorkspaceStore {
     let isThreadOpen = isActiveAIChatTranscript(targetTranscriptURL)
       && selectedSurface == .aiChat
       && selectedAIChatThreadID == current.id
-    let updated = Self.updatedAIChatThread(
+    var updated = Self.updatedAIChatThread(
       current,
       messages: messages,
       newAssistantMessageCount: newAssistantMessageCount,
       isThreadOpen: isThreadOpen,
       pendingTurnUpdate: pendingTurnUpdate
     )
-    if isThreadOpen {
+    // A quiet automation run's reply lands in the same update that settles
+    // its chat as read, so no host ever syncs it as an unread reply.
+    let settlesNow = settlesAsRead && !updated.isSettled
+    if settlesNow {
+      updated = updated.replacingAIChatMetadata(
+        isArchived: true,
+        settledAt: .some(Date()),
+        unreadMessageCount: 0
+      )
+    }
+    if isThreadOpen || settlesNow {
       aiChatReadState.markRead(updated, transcriptURL: targetTranscriptURL)
     }
     if recordsMessageMutation, isActiveAIChatTranscript(targetTranscriptURL) {

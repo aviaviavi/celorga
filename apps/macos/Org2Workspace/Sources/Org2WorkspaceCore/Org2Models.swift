@@ -658,6 +658,83 @@ public struct AgentRunAttemptItem: Decodable, Hashable, Sendable {
   public let signalIds: [String]?
 }
 
+/// When an automation's runs notify the person. The quiet modes keep each
+/// run silent: `onChange` reports changes in the automation's health and runs
+/// that ask for attention, `needsMe` only runs that ask for attention.
+public enum AgentWorkflowNotifyMode: String, CaseIterable, Identifiable, Sendable {
+  case everyRun = "every-run"
+  case onChange = "on-change"
+  case needsMe = "needs-me"
+
+  public var id: String { rawValue }
+
+  public var title: String {
+    switch self {
+    case .everyRun: "Every run"
+    case .onChange: "When something changes"
+    case .needsMe: "Only when it needs me"
+    }
+  }
+
+  public var detail: String {
+    switch self {
+    case .everyRun:
+      "Each run's reply is unread, plays the reply sound, and is sent to your phone."
+    case .onChange:
+      "Runs are silent and settle on their own. You hear when the automation starts failing or stops running, and when a run asks for you."
+    case .needsMe:
+      "Runs are silent and settle on their own. You hear only when a run asks for you, is blocked, or requests an approval."
+    }
+  }
+}
+
+/// The `notify` object of a workflow, as `celorga workflow list` reports it.
+/// Absent thresholds use the runtime defaults.
+public struct AgentWorkflowNotifyItem: Decodable, Hashable, Sendable {
+  public static let defaultConsecutiveFailures = 3
+  public static let defaultFailureRate = 30.0
+  public static let defaultWindow = 20
+  public static let defaultStoppedAfterIntervals = 3
+
+  public let mode: String
+  public let consecutiveFailures: Int?
+  public let failureRate: Double?
+  public let window: Int?
+  public let stoppedAfterIntervals: Int?
+  public let recovered: Bool?
+  public let tellMeWhen: String?
+}
+
+/// One automation's health from `celorga workflow health`.
+public struct AgentWorkflowHealthItem: Decodable, Hashable, Sendable, Identifiable {
+  public let workflowId: String
+  public let title: String
+  public let state: String
+  public let since: String?
+  public let reason: String
+  public let summary: String
+
+  public var id: String { workflowId }
+  public var isHealthy: Bool { state == "healthy" }
+}
+
+/// A health change the automation host still has to announce.
+public struct AgentWorkflowHealthNotice: Decodable, Hashable, Sendable {
+  public let workflowId: String
+  public let kind: String
+  /// False for a recovery the person chose not to hear about.
+  public let post: Bool
+  public let fingerprint: String
+  public let title: String
+  public let body: String
+}
+
+public struct AgentWorkflowHealthPayload: Decodable, Sendable {
+  public let hostRef: String?
+  public let workflows: [AgentWorkflowHealthItem]
+  public let notices: [AgentWorkflowHealthNotice]
+}
+
 public struct AgentWorkflowItem: Identifiable, Decodable, Hashable, Sendable {
   public let id: String
   public let version: String
@@ -677,8 +754,14 @@ public struct AgentWorkflowItem: Identifiable, Decodable, Hashable, Sendable {
   public let reasoningEffort: String?
   public let agentRef: String?
   public let goalRef: String?
+  /// When this automation's runs notify the person; absent means every run.
+  public let notify: AgentWorkflowNotifyItem?
   public let createdAt: String
   public let updatedAt: String
+
+  public var notifyMode: AgentWorkflowNotifyMode {
+    notify.flatMap { AgentWorkflowNotifyMode(rawValue: $0.mode) } ?? .everyRun
+  }
 
   public var scheduleTrigger: AgentWorkflowTriggerItem? {
     triggers.first { $0.id == "schedule" && $0.type == "schedule" }

@@ -104,6 +104,53 @@ Automation threads use the workflow's exact =model= and =reasoningEffort= when p
 
 This first version requires Celorga to be running. A small background helper or provider-native scheduler can be added later without changing the workflow file or splitting its run history.
 
+* Quiet automations: notify when something changes
+
+By default every run of an automation notifies you: its reply is unread, plays the reply sound, and is sent to your phone. That suits a weekly report. For an automation that runs every hour it buries the one thing worth knowing, which is whether the automation still works. Each automation therefore has a *Notify me* setting with three values:
+
+| Value                  | What you hear about                                                             |
+|------------------------+---------------------------------------------------------------------------------|
+| Every run              | Each run's reply. This is the default, and existing automations keep it.        |
+| When something changes | A change in the automation's health, and any run that asks for you.             |
+| Only when it needs me  | Only a run that asks for you. Health is shown in the list but not announced.    |
+
+Set it from *Automations → Notifications…* on the Mac, or from the CLI. Celorga never changes the setting on its own.
+
+#+begin_src sh
+celorga workflow notify hourly-import --mode on-change --dir ~/notes
+celorga workflow notify hourly-import --failures 5 --failure-rate 50 --window 10 --dir ~/notes
+celorga workflow notify hourly-import --recovered on --tell-me-when "a record fails validation" --dir ~/notes
+celorga workflow notify hourly-import --dir ~/notes            # print the current settings
+celorga workflow health --dir ~/notes
+celorga workflow health hourly-import --dir ~/notes --json
+#+end_src
+
+The mode is the readable =:NOTIFY:= property of the workflow file; the thresholds live in the =notify= object of its machine state.
+
+In both quiet modes a run is silent. It still gets its durable run record and its own chat with the full reply, but the chat is settled and marked read in the same update that records the reply, so it adds no unread badge, sound, phone notification, or sidebar row. Open *Settled* in the chat list, or the automation's run history, to read any run. A run whose turn fails outright is settled the same way, and the failure counts toward the automation's health.
+
+A run still notifies in these cases, in every mode:
+
+- It requests an approval or is blocked on a question.
+- Its reply ends with a line of the form =ORG2_NOTIFY: reason=. Celorga tells the agent about this line in the prompt of a quiet run. Use =--tell-me-when TEXT= to say what you want to hear about, such as a new lead; without it, the agent is asked to use the line only for something you should know now or a decision it needs. A reply with the line stays unread and notifies as usual.
+- You are looking at the run's chat when the reply arrives, for example after *Run Now*.
+
+** Health
+
+*When something changes* reports the automation's health instead of its runs. Health has three states, computed by counting; no model is involved:
+
+- *Failing*: 3 runs in a row failed, or more than 30% of the last 20 runs failed. The rate is judged only once at least half that many runs exist, so one early failure is not a trend.
+- *Stopped*: the automation is active and its schedule passed 3 occurrences without starting an attempt. A paused automation, a schedule with an event gate, and a goal's driver are never reported as stopped.
+- *Healthy*: neither of the above. A failing automation is healthy again after 3 successful runs in a row; from then on the rate counts only runs since that recovery.
+
+=--failures=, =--failure-rate=, =--window=, and =--stopped-after= change the thresholds, so tolerating one failure in ten is the default behaviour and tolerating more is one flag.
+
+Each change is announced once. The host that owns the corpus's automations posts one message in a chat named *Automation health: TITLE*, with the reason, a summary line such as =Failing since Dec 12 09:00 · 18 of the last 20 runs failed · last success Dec 11 21:00=, and the latest failed runs. That message notifies like any other reply. While the state lasts there is no second message. A recovery is recorded silently unless =--recovered on= is set. Switching an automation that is already failing to *When something changes* announces that state once. Notices are posted by the automation host, so a host that is itself switched off cannot say that its schedules stopped; the attention digest on any other Mac still reports it.
+
+Health is derived from run records each time it is read, so it needs no stored state and =celorga workflow health= can show it for every automation, whatever its mode. The Automations list shows the summary line for any automation that is failing or stopped, and for every quiet one. The only file Celorga writes is =workflow-health/announced.json= in the corpus state directory, which records the state last announced for each automation.
+
+In the [[file:tooling-reference.org][attention digest]], a quiet automation's failed runs are not listed one by one. An automation that notifies on change contributes a single =failed= item while it is failing or stopped, so it appears once as new and afterwards only as one line of the morning brief.
+
 * Scheduled TODO starts
 
 An assigned TODO can start at the time Org already records for it. Celorga never decides to start work on its own, so a heading opts in explicitly:

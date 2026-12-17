@@ -1784,6 +1784,13 @@ extension WorkspaceStore {
       )
       return replyID
     }
+    let isQuietReply = isQuietAutomationReply(
+      reply,
+      messages: messages,
+      in: threadID,
+      transcriptURL: targetTranscriptURL
+    )
+    if isQuietReply { quietedAutomationReplyThreadIDs.insert(threadID) }
     let triggeringMessage = messages.first(where: { $0.id == userMessageID })
     let roomRoundID = triggeringMessage?.roomRoundID
     let requestProvenance = triggeringMessage?.provenance
@@ -1850,10 +1857,11 @@ extension WorkspaceStore {
       updateAIChatThread(
         threadID,
         messages: requested.messages,
-        notifiesForNewAssistantMessages: true,
+        notifiesForNewAssistantMessages: !isQuietReply,
         transcriptURL: targetTranscriptURL,
         shouldPersist: true,
-        pendingTurnUpdate: .replace(nil)
+        pendingTurnUpdate: .replace(nil),
+        settlesAsRead: isQuietReply
       )
       enqueueAIChatAgentTurnRequests(requested.dispatchIDs, in: threadID)
       return assistantMessage.id
@@ -1883,10 +1891,11 @@ extension WorkspaceStore {
     updateAIChatThread(
       threadID,
       messages: requested.messages,
-      notifiesForNewAssistantMessages: true,
+      notifiesForNewAssistantMessages: !isQuietReply,
       transcriptURL: targetTranscriptURL,
       shouldPersist: true,
-      pendingTurnUpdate: .replace(nil)
+      pendingTurnUpdate: .replace(nil),
+      settlesAsRead: isQuietReply
     )
     enqueueAIChatAgentTurnRequests(requested.dispatchIDs, in: threadID)
     return assistantMessage.id
@@ -1967,12 +1976,19 @@ extension WorkspaceStore {
       messages = requested.messages
       dispatchIDs = requested.dispatchIDs
     }
+    let isQuietReply = isQuietAutomationReply(
+      trimmed,
+      messages: messages,
+      in: threadID,
+      transcriptURL: transcriptURL
+    )
     updateAIChatThread(
       threadID,
       messages: messages,
-      notifiesForNewAssistantMessages: true,
+      notifiesForNewAssistantMessages: !isQuietReply,
       transcriptURL: transcriptURL,
-      shouldPersist: true
+      shouldPersist: true,
+      settlesAsRead: isQuietReply
     )
     enqueueAIChatAgentTurnRequests(dispatchIDs, in: threadID)
     return true

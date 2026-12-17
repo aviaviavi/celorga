@@ -36,6 +36,80 @@ export type WorkflowScheduleWhenBlocked = typeof WORKFLOW_SCHEDULE_WHEN_BLOCKED[
 export const WORKFLOW_SCHEDULE_WHEN_RUNNING = ["continue", "wait"] as const;
 export type WorkflowScheduleWhenRunning = typeof WORKFLOW_SCHEDULE_WHEN_RUNNING[number];
 
+/**
+ * When an automation's runs notify the person. `every-run` (the default when
+ * absent) notifies for each run's reply. `on-change` keeps runs silent and
+ * reports changes in the automation's health and runs that ask for attention.
+ * `needs-me` keeps runs silent and reports only runs that ask for attention.
+ * Approval requests and blocked runs notify in every mode.
+ */
+export const WORKFLOW_NOTIFY_MODES = ["every-run", "on-change", "needs-me"] as const;
+export type WorkflowNotifyMode = typeof WORKFLOW_NOTIFY_MODES[number];
+/** Health thresholds used when a workflow's `notify` object omits them. */
+export const WORKFLOW_NOTIFY_DEFAULTS = {
+  consecutiveFailures: 3,
+  failureRate: 30,
+  window: 20,
+  stoppedAfterIntervals: 3,
+  recovered: false,
+} as const;
+/** Longest accepted "tell me when" text. */
+export const WORKFLOW_NOTIFY_TELL_ME_WHEN_MAX_LENGTH = 2_000;
+/** A quiet run's reply asks for the person's attention with one line of this form. */
+export const WORKFLOW_NOTIFY_REQUEST_PREFIX = "ORG2_NOTIFY:" as const;
+
+export interface WorkflowNotify {
+  mode: WorkflowNotifyMode;
+  /** The automation is failing after this many failed runs in a row. */
+  consecutiveFailures?: number;
+  /** The automation is failing when more than this percentage of the recent runs failed. */
+  failureRate?: number;
+  /** How many recent runs the failure rate covers. */
+  window?: number;
+  /** An active schedule is stopped after this many occurrences passed without an attempt. */
+  stoppedAfterIntervals?: number;
+  /** Also send a notice when a failing or stopped automation is healthy again. */
+  recovered?: boolean;
+  /** What the person wants to hear about; added to a quiet run's prompt. */
+  tellMeWhen?: string;
+}
+
+export type ResolvedWorkflowNotify = Required<Omit<WorkflowNotify, "tellMeWhen">> & { tellMeWhen?: string };
+
+/** The workflow's notification settings with defaults applied. */
+export function workflowNotifySettings(workflow: Pick<AgentWorkflow, "notify">): ResolvedWorkflowNotify {
+  const notify = workflow.notify;
+  const tellMeWhen = notify?.tellMeWhen?.trim();
+  return {
+    mode: notify?.mode ?? "every-run",
+    consecutiveFailures: notify?.consecutiveFailures ?? WORKFLOW_NOTIFY_DEFAULTS.consecutiveFailures,
+    failureRate: notify?.failureRate ?? WORKFLOW_NOTIFY_DEFAULTS.failureRate,
+    window: notify?.window ?? WORKFLOW_NOTIFY_DEFAULTS.window,
+    stoppedAfterIntervals: notify?.stoppedAfterIntervals ?? WORKFLOW_NOTIFY_DEFAULTS.stoppedAfterIntervals,
+    recovered: notify?.recovered ?? WORKFLOW_NOTIFY_DEFAULTS.recovered,
+    ...(tellMeWhen ? { tellMeWhen } : {}),
+  };
+}
+
+/** True when the workflow's runs finish without notifying the person. */
+export function workflowIsQuiet(workflow: Pick<AgentWorkflow, "notify">): boolean {
+  return (workflow.notify?.mode ?? "every-run") !== "every-run";
+}
+
+/**
+ * The reason a quiet run gave for notifying the person, or null. The request
+ * is a whole line `ORG2_NOTIFY: reason`; quoted or embedded text is not one.
+ */
+export function workflowNotifyRequest(reply: string): string | null {
+  for (const line of String(reply || "").split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith(WORKFLOW_NOTIFY_REQUEST_PREFIX)) continue;
+    const reason = trimmed.slice(WORKFLOW_NOTIFY_REQUEST_PREFIX.length).trim();
+    if (reason) return reason;
+  }
+  return null;
+}
+
 export type AgentWorkflowState = "draft" | "active" | "paused";
 export type WorkflowEventTriggerType = typeof WORKFLOW_EVENT_TRIGGER_TYPES[number];
 export type WorkflowSignalType = WorkflowEventTriggerType | "file-change";
@@ -180,6 +254,8 @@ export interface AgentWorkflow {
   reasoningEffort?: string;
   agentRef?: string;
   goalRef?: string;
+  /** When runs notify the person; absent means every run. */
+  notify?: WorkflowNotify;
   createdAt: string;
   updatedAt: string;
 }
@@ -202,6 +278,7 @@ export interface PromptAutomationInput {
   schedule?: string;
   timezone?: string;
   state?: AgentWorkflowState;
+  notify?: WorkflowNotify;
   now?: string;
 }
 
@@ -320,6 +397,7 @@ export function promptAutomation(input: PromptAutomationInput): AgentWorkflow {
     ...(String(input.reasoningEffort || "").trim() ? { reasoningEffort: String(input.reasoningEffort).trim() } : {}),
     ...(String(input.agentRef || "").trim() ? { agentRef: String(input.agentRef).trim() } : {}),
     ...(String(input.goalRef || "").trim() ? { goalRef: String(input.goalRef).trim() } : {}),
+    ...(input.notify ? { notify: input.notify } : {}),
     createdAt: now,
     updatedAt: now,
   };
@@ -343,6 +421,7 @@ export function validateWorkflow(workflow: AgentWorkflow): WorkflowValidationRes
     issues.push({ path: "reasoningEffort", message: "must be a non-empty reasoning identifier when present" });
   }
   if (!["draft", "active", "paused"].includes(workflow.state || "draft")) issues.push({ path: "state", message: "must be draft, active, or paused" });
+  issues.push(...validateWorkflowNotify(workflow.notify));
   if (!/^\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?$/.test(workflow.version || "")) issues.push({ path: "version", message: "must be semantic version syntax" });
   const ids = new Set<string>();
   for (const [index, step] of (workflow.steps || []).entries()) {
@@ -387,6 +466,30 @@ export function validateWorkflow(workflow: AgentWorkflow): WorkflowValidationRes
     if (!signal.at || Number.isNaN(new Date(signal.at).getTime())) issues.push({ path: `signals[${index}].at`, message: "must be an ISO timestamp" });
   }
   return { valid: issues.length === 0, issues };
+}
+
+function validateWorkflowNotify(notify: WorkflowNotify | undefined): WorkflowValidationResult["issues"] {
+  if (notify === undefined) return [];
+  if (notify === null || typeof notify !== "object" || Array.isArray(notify)) return [{ path: "notify", message: "must be an object with a mode" }];
+  const issues: WorkflowValidationResult["issues"] = [];
+  if (!WORKFLOW_NOTIFY_MODES.includes(notify.mode)) issues.push({ path: "notify.mode", message: `must be ${WORKFLOW_NOTIFY_MODES.join(", ")}` });
+  const integer = (field: "consecutiveFailures" | "window" | "stoppedAfterIntervals", minimum: number, maximum: number) => {
+    const value = notify[field];
+    if (value !== undefined && (!Number.isSafeInteger(value) || value < minimum || value > maximum)) {
+      issues.push({ path: `notify.${field}`, message: `must be a whole number from ${minimum} to ${maximum}` });
+    }
+  };
+  integer("consecutiveFailures", 1, 100);
+  integer("window", 2, 200);
+  integer("stoppedAfterIntervals", 1, 100);
+  if (notify.failureRate !== undefined && (typeof notify.failureRate !== "number" || !Number.isFinite(notify.failureRate) || notify.failureRate < 1 || notify.failureRate > 100)) {
+    issues.push({ path: "notify.failureRate", message: "must be a percentage from 1 to 100" });
+  }
+  if (notify.recovered !== undefined && typeof notify.recovered !== "boolean") issues.push({ path: "notify.recovered", message: "must be true or false" });
+  if (notify.tellMeWhen !== undefined && (typeof notify.tellMeWhen !== "string" || !notify.tellMeWhen.trim() || notify.tellMeWhen.length > WORKFLOW_NOTIFY_TELL_ME_WHEN_MAX_LENGTH)) {
+    issues.push({ path: "notify.tellMeWhen", message: `must be non-empty text of at most ${WORKFLOW_NOTIFY_TELL_ME_WHEN_MAX_LENGTH} characters` });
+  }
+  return issues;
 }
 
 const TODO_KEYWORD_PATTERN = /^[\p{L}][\p{L}\p{N}_-]*$/u;
@@ -504,6 +607,7 @@ export function workflowExecutionPrompt(
   inputs: Record<string, string> = {},
 ): string {
   const signals = (run.attempt?.signals || []) as unknown as WorkflowSignal[];
+  const notify = workflowNotifySettings(workflow);
   return [
     `ORG2_WORKFLOW_ID: ${workflow.id}`,
     `ORG2_WORKFLOW_VERSION: ${workflow.version}`,
@@ -513,6 +617,7 @@ export function workflowExecutionPrompt(
     ...(workflow.destinationRef ? [`ORG2_AI_DESTINATION_REF: ${workflow.destinationRef}`] : []),
     ...(workflow.model ? [`ORG2_MODEL: ${workflow.model}`] : []),
     ...(workflow.reasoningEffort ? [`ORG2_REASONING_EFFORT: ${workflow.reasoningEffort}`] : []),
+    ...(notify.mode !== "every-run" ? [`ORG2_WORKFLOW_NOTIFY: ${notify.mode}`] : []),
     `ORG2_WORKFLOW_INPUTS: ${JSON.stringify(inputs)}`,
     ...(signals.length ? [`ORG2_WORKFLOW_SIGNALS: ${JSON.stringify(signals)}`] : []),
     "",
@@ -525,7 +630,31 @@ export function workflowExecutionPrompt(
     "This automation already has a durable Celorga run. Do not create a replacement run.",
     "If the Celorga CLI is available, continue this run, update its steps and artifacts as work progresses, preserve approval boundaries, and record its final outcome before completing it.",
     "If the destination cannot access Celorga tools, return the complete result in this chat; the Celorga app will retain the destination thread with the automation history.",
+    ...workflowQuietPromptLines(notify),
   ].join("\n");
+}
+
+/** Tells a quiet run that its reply is silent and how to ask for attention. */
+function workflowQuietPromptLines(notify: ResolvedWorkflowNotify): string[] {
+  if (notify.mode === "every-run") return [];
+  const example = `${WORKFLOW_NOTIFY_REQUEST_PREFIX} reason`;
+  const lines = [
+    "",
+    notify.mode === "on-change"
+      ? "This automation is quiet: the person is not notified when this run finishes, and Celorga reports repeated failures as a change in the automation's health."
+      : "This automation is quiet: the person is not notified when this run finishes.",
+  ];
+  if (notify.mode === "on-change" && notify.tellMeWhen) {
+    lines.push(
+      `The person asked to be told when: ${notify.tellMeWhen}`,
+      `If that applies to this run, or you need an answer or a decision from the person, end your final reply with one line of the form \`${example}\`, with a short reason. Otherwise leave that line out.`,
+    );
+  } else if (notify.mode === "on-change") {
+    lines.push(`If this run found something the person should know about now, or you need an answer or a decision from them, end your final reply with one line of the form \`${example}\`, with a short reason. Otherwise leave that line out.`);
+  } else {
+    lines.push(`Only if you need an answer or a decision from the person, end your final reply with one line of the form \`${example}\`, with a short reason. Otherwise leave that line out.`);
+  }
+  return lines;
 }
 
 export function workflowDirectory(root: string): string { return path.join(path.resolve(root), "workflows"); }
@@ -556,6 +685,7 @@ export function renderWorkflowOrg(workflow: AgentWorkflow): string {
     ...(workflow.destinationRef ? [`:AI_DESTINATION_REF: ${workflow.destinationRef}`] : []),
     ...(workflow.model ? [`:MODEL: ${workflow.model}`] : []),
     ...(workflow.reasoningEffort ? [`:REASONING_EFFORT: ${workflow.reasoningEffort}`] : []),
+    ...(workflow.notify ? [`:NOTIFY: ${workflow.notify.mode}`] : []),
     ":END:",
     workflow.description,
     "",
@@ -601,6 +731,7 @@ export function parseWorkflowOrg(raw: string): AgentWorkflow {
   const destinationRef = properties.match(/^:AI_DESTINATION_REF:[ \t]*(.+)\r?$/mi)?.[1]?.trim();
   const model = properties.match(/^:MODEL:[ \t]*(.+)\r?$/mi)?.[1]?.trim();
   const reasoningEffort = properties.match(/^:REASONING_EFFORT:[ \t]*(.+)\r?$/mi)?.[1]?.trim();
+  const notifyMode = properties.match(/^:NOTIFY:[ \t]*(.+)\r?$/mi)?.[1]?.trim().toLowerCase();
   const visibleDescription = drawer
     ? afterHeading.slice(drawer[0].length).match(/^([\s\S]*?)^\*\* Instructions[ \t]*\r?$/m)?.[1]?.trim()
     : undefined;
@@ -623,6 +754,7 @@ export function parseWorkflowOrg(raw: string): AgentWorkflow {
     ...(destinationRef ? { destinationRef } : {}),
     ...(model ? { model } : {}),
     ...(reasoningEffort ? { reasoningEffort } : {}),
+    ...(notifyMode ? { notify: { ...(parsed.notify || {}), mode: notifyMode as WorkflowNotifyMode } } : {}),
     ...(riskClass ? { riskClass: riskClass as AgentRunRiskClass } : {}),
     state: (state || parsed.state || "draft") as AgentWorkflowState,
   };
@@ -923,6 +1055,46 @@ export function workflowScheduleOccurrence(
     }
   }
   return null;
+}
+
+/**
+ * How many occurrences of a schedule trigger have passed since its last
+ * attempt, counted up to `limit`. Health uses this to tell an active schedule
+ * that stopped attempting from one that is merely between occurrences.
+ */
+export function workflowMissedScheduleOccurrences(
+  workflow: AgentWorkflow,
+  trigger: WorkflowTrigger,
+  options: { now?: string; limit: number },
+): { since: string; missed: number } | null {
+  if (!trigger.enabled || trigger.type !== "schedule" || !trigger.schedule) return null;
+  const now = new Date(options.now || Date.now()).getTime();
+  if (!Number.isFinite(now)) throw new Error(`invalid timestamp: ${options.now}`);
+  const boundary = scheduleBoundary(workflow, trigger);
+  if (!boundary) return null;
+  const since = new Date(boundary).toISOString();
+  if (boundary >= now) return { since, missed: 0 };
+  const limit = Math.max(1, options.limit);
+  const interval = parseEvery(trigger.schedule);
+  if (interval) return { since, missed: Math.min(limit, Math.floor((now - boundary) / interval)) };
+  const cron = parseCron(trigger.schedule);
+  if (!cron || !validTimeZone(trigger.timezone || "")) return null;
+  const formatter = new Intl.DateTimeFormat("en-US-u-ca-gregory-nu-latn", {
+    timeZone: scheduleTimeZone(trigger.timezone),
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    weekday: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  });
+  const lowerBound = Math.max(boundary, now - 366 * 24 * 60 * 60 * 1_000);
+  let missed = 0;
+  for (let candidate = Math.floor(now / 60_000) * 60_000; candidate > lowerBound && missed < limit; candidate -= 60_000) {
+    if (cronMatches(new Date(candidate), cron, formatter)) missed += 1;
+  }
+  return { since, missed };
 }
 
 export function workflowScheduleOccurrences(workflow: AgentWorkflow, options: { now?: string } = {}): WorkflowScheduleOccurrence[] {

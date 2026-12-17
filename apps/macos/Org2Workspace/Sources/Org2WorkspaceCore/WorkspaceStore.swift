@@ -2643,6 +2643,9 @@ public final class WorkspaceStore {
   public var selectedAgentWorkflowID: AgentWorkflowItem.ID?
   public internal(set) var isLoadingAgentWorkflows = false
   public internal(set) var mutatingAgentWorkflowIDs: Set<AgentWorkflowItem.ID> = []
+  /// Health of each automation in `agentWorkflowHealthCorpusPath`, from `celorga workflow health`.
+  public internal(set) var agentWorkflowHealthByID: [AgentWorkflowItem.ID: AgentWorkflowHealthItem] = [:]
+  @ObservationIgnored var agentWorkflowHealthCorpusPath: String?
   public internal(set) var automationSchedulerStatusText = "Automation scheduler is starting"
   @ObservationIgnored var hasSettledAutomationSchedulerStatus = false
   public internal(set) var automationSchedulerErrorText: String?
@@ -4287,6 +4290,14 @@ public final class WorkspaceStore {
   var isAutomationSchedulerActive = false
   var dispatchingAutomationIDs: Set<String> = []
   var automationRunIDsByThreadID: [UUID: String] = [:]
+  /// Quiet automation chats whose latest reply was inserted silently and
+  /// settled. A run that turns out to be blocked on the person raises its chat
+  /// again right after the reply is recorded.
+  var quietedAutomationReplyThreadIDs: Set<UUID> = []
+  var lastAutomationHealthCheckAt: Date?
+  /// Health notices already posted by this process, so a notice whose
+  /// announcement could not be recorded is not posted again on every check.
+  var postedAutomationHealthNoticeKeys: Set<String> = []
   var agendaTodoShortcutMutationTask: Task<Void, Never>?
   var pendingAgendaTodoShortcutMutations: [AgendaTodoShortcutMutation] = []
   /// Recent provisional heading changes for the rendered document; see

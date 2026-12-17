@@ -2586,6 +2586,7 @@ extension WorkspaceStore {
     automationSchedulerErrorText = nil
     Task { @MainActor [weak self] in
       await self?.checkDueAgentAutomations()
+      await self?.checkAgentAutomationHealth()
     }
     automationSchedulerTask = Task { @MainActor [weak self] in
       while !Task.isCancelled {
@@ -2595,7 +2596,10 @@ extension WorkspaceStore {
           return
         }
         guard let self, self.isAutomationSchedulerActive else { continue }
+        // Due occurrences dispatch first, so a schedule that just caught up
+        // is not reported as stopped.
         await self.checkDueAgentAutomations()
+        await self.checkAgentAutomationHealth()
       }
     }
   }

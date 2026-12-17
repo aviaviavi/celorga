@@ -1661,6 +1661,84 @@ function* iterateAgentRuns(corpusRoot: string): Generator<AgentRun> {
   }
 }
 
+/** Lifecycle fields of a run, read from its readable property drawer. */
+export interface AgentRunHead {
+  id: string;
+  status: AgentRunStatus;
+  workflowId?: string;
+  createdAt: string;
+  updatedAt: string;
+  completedAt?: string;
+}
+
+const AGENT_RUN_HEAD_BYTES = 4_096;
+
+function agentRunHeadFromRun(run: AgentRun): AgentRunHead {
+  return {
+    id: run.id,
+    status: run.status,
+    ...(run.workflowId ? { workflowId: run.workflowId } : {}),
+    createdAt: run.createdAt,
+    updatedAt: run.updatedAt,
+    ...(run.completedAt ? { completedAt: run.completedAt } : {}),
+  };
+}
+
+/**
+ * Reads each run's lifecycle fields from the start of its file, without
+ * parsing its machine state. Health and other roll-ups over a long history
+ * need only these fields. A record whose drawer is missing, incomplete, or
+ * longer than the bytes read is parsed in full instead.
+ */
+export function* iterateAgentRunHeads(corpusRoot: string): Generator<AgentRunHead> {
+  const dir = agentRunDirectory(corpusRoot);
+  if (!fs.existsSync(dir)) return;
+  const names = fs.readdirSync(dir, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && isOrgRecordFileName(entry.name))
+    .map((entry) => entry.name);
+  const present = new Set(names);
+  const buffer = Buffer.alloc(AGENT_RUN_HEAD_BYTES);
+  for (const name of names) {
+    const extension = path.extname(name);
+    const base = name.slice(0, -extension.length);
+    // A current `.org` record wins over a legacy `.org2` file of the same run.
+    if (extension.toLowerCase() === ".org2" && present.has(`${base}.org`)) continue;
+    const file = path.join(dir, name);
+    let head = "";
+    try {
+      const descriptor = fs.openSync(file, "r");
+      try { head = buffer.toString("utf8", 0, fs.readSync(descriptor, buffer, 0, AGENT_RUN_HEAD_BYTES, 0)); }
+      finally { fs.closeSync(descriptor); }
+    } catch { continue; }
+    const drawer = /^:PROPERTIES:[ \t]*\r?\n([\s\S]*?)^:END:[ \t]*\r?$/m.exec(head)?.[1];
+    const id = drawer ? readableRunProperty(drawer, "ID") : undefined;
+    const status = drawer ? readableRunProperty(drawer, "RUN_STATUS") : undefined;
+    const createdAt = drawer ? readableRunProperty(drawer, "CREATED_AT") : undefined;
+    const updatedAt = drawer ? readableRunProperty(drawer, "UPDATED_AT") : undefined;
+    if (drawer && id && createdAt && updatedAt && status && (AGENT_RUN_STATUSES as readonly string[]).includes(status)) {
+      // Sync conflict copies carry the run's ID under another file name.
+      if (id !== base) continue;
+      const workflowId = readableRunProperty(drawer, "WORKFLOW_ID");
+      const completedAt = readableRunProperty(drawer, "COMPLETED_AT");
+      yield {
+        id,
+        status: status as AgentRunStatus,
+        ...(workflowId ? { workflowId } : {}),
+        createdAt,
+        updatedAt,
+        ...(completedAt ? { completedAt } : {}),
+      };
+      continue;
+    }
+    try {
+      const run = parseAgentRunOrg(fs.readFileSync(file, "utf8"));
+      if (run.id === base) yield agentRunHeadFromRun(run);
+    } catch {
+      // An unreadable record has no lifecycle to report.
+    }
+  }
+}
+
 export function listAgentRunSnapshots(corpusRoot: string): AgentRunSnapshot[] {
   return Array.from(iterateAgentRunSnapshots(corpusRoot))
     .sort((a, b) => b.run.updatedAt.localeCompare(a.run.updatedAt) || a.run.id.localeCompare(b.run.id));

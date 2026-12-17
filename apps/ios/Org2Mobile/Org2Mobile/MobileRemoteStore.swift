@@ -911,7 +911,10 @@ final class MobileRemoteStore: ObservableObject {
     })
     if let expectedGeneration, !isCurrentConnection(expectedGeneration) { return }
     let candidates = nextThreads.filter { thread in
+      // A reply in a chat that is settled and read was recorded silently, as
+      // a quiet automation run is; it stays in the ledger and does not alert.
       guard pollingThreadID != thread.id,
+            !(thread.isSettled && thread.unreadMessageCount == 0),
             let messageID = thread.latestAssistantMessageID
       else { return false }
       let reply = MobileReplyNotificationLedger.Reply(threadID: thread.id, messageID: messageID)

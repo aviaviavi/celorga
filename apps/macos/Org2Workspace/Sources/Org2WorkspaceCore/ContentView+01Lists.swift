@@ -2872,6 +2872,7 @@ private struct WorkflowsView: View {
   private var settingsSelection = WorkspaceSettingsNavigation.workspace
   @State private var runWorkflow: AgentWorkflowItem?
   @State private var scheduleWorkflow: AgentWorkflowItem?
+  @State private var notifyWorkflow: AgentWorkflowItem?
   @State private var workflowPendingDeletion: AgentWorkflowItem?
   @State private var isCreatingAutomation = false
 
@@ -2989,6 +2990,7 @@ private struct WorkflowsView: View {
                 Button("Validate") { Task { await store.validateAgentWorkflow(workflow) } }
                 Divider()
                 Button("Schedule…") { scheduleWorkflow = workflow }
+                Button("Notifications…") { notifyWorkflow = workflow }
                 if workflow.state == "active" {
                   Button("Pause") { Task { await store.setAgentWorkflowState(workflow, state: "paused") } }
                 } else {
@@ -3014,9 +3016,14 @@ private struct WorkflowsView: View {
     }
     .task {
       await store.refreshSelectedRunReviewPageIfNeeded()
+      await store.refreshAgentWorkflowHealth()
     }
     .sheet(item: $runWorkflow) { workflow in
       WorkflowRunSheet(workflow: workflow)
+        .environment(store)
+    }
+    .sheet(item: $notifyWorkflow) { workflow in
+      WorkflowNotifySheet(workflow: workflow)
         .environment(store)
     }
     .sheet(item: $scheduleWorkflow) { workflow in
@@ -3077,6 +3084,19 @@ private struct WorkflowRow: View {
         .font(.caption)
         .foregroundStyle(.secondary)
         .lineLimit(2)
+      // Health is shown when something is wrong, and always for a quiet
+      // automation, whose runs no longer announce themselves.
+      if let health = store.agentWorkflowHealth(for: workflow.id),
+         !health.isHealthy || workflow.notifyMode != .everyRun {
+        Label(
+          health.summary,
+          systemImage: health.isHealthy ? "checkmark.circle" : "exclamationmark.triangle.fill"
+        )
+        .font(.caption)
+        .foregroundStyle(health.isHealthy ? AnyShapeStyle(HierarchicalShapeStyle.secondary) : AnyShapeStyle(Color.orange))
+        .lineLimit(2)
+        .help(health.reason)
+      }
       HStack(spacing: 8) {
         Label("v\(workflow.version)", systemImage: "point.3.connected.trianglepath.dotted")
         Label(workflow.scheduleSummary, systemImage: workflow.scheduleTrigger?.enabled == true ? "clock" : "play")
@@ -3088,6 +3108,10 @@ private struct WorkflowRow: View {
         }
         if let reasoningEffort = workflow.reasoningEffort {
           Label(reasoningEffort, systemImage: "brain")
+        }
+        if workflow.notifyMode != .everyRun {
+          Label(workflow.notifyMode.title, systemImage: "bell.slash")
+            .help(workflow.notifyMode.detail)
         }
         let runCount = store.agentRunCount(workflowID: workflow.id)
         if runCount > 0 {
@@ -3396,6 +3420,137 @@ private struct WorkflowScheduleSheet: View {
         destinationID = store.enabledAIChatDestinations.first?.id ?? ""
       }
     }
+  }
+}
+
+/// Edits when an automation's runs notify: every run, only a change in the
+/// automation's health, or only a run that needs the person.
+private struct WorkflowNotifySheet: View {
+  @Environment(WorkspaceStore.self) private var store
+  @Environment(\.dismiss) private var dismiss
+  let workflow: AgentWorkflowItem
+  @State private var mode: AgentWorkflowNotifyMode
+  @State private var consecutiveFailures: Int
+  @State private var failureRate: Int
+  @State private var window: Int
+  @State private var stoppedAfterIntervals: Int
+  @State private var recovered: Bool
+  @State private var tellMeWhen: String
+  @State private var isSaving = false
+  @State private var saveError: String?
+
+  init(workflow: AgentWorkflowItem) {
+    self.workflow = workflow
+    let notify = workflow.notify
+    _mode = State(initialValue: workflow.notifyMode)
+    _consecutiveFailures = State(initialValue: notify?.consecutiveFailures ?? AgentWorkflowNotifyItem.defaultConsecutiveFailures)
+    _failureRate = State(initialValue: Int((notify?.failureRate ?? AgentWorkflowNotifyItem.defaultFailureRate).rounded()))
+    _window = State(initialValue: notify?.window ?? AgentWorkflowNotifyItem.defaultWindow)
+    _stoppedAfterIntervals = State(initialValue: notify?.stoppedAfterIntervals ?? AgentWorkflowNotifyItem.defaultStoppedAfterIntervals)
+    _recovered = State(initialValue: notify?.recovered ?? false)
+    _tellMeWhen = State(initialValue: notify?.tellMeWhen ?? "")
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 16) {
+      Text("Notifications for \(workflow.title)").font(.title2.weight(.semibold))
+      VStack(alignment: .leading, spacing: 4) {
+        Picker("Notify me", selection: $mode) {
+          ForEach(AgentWorkflowNotifyMode.allCases) { option in
+            Text(option.title).tag(option)
+          }
+        }
+        Text(mode.detail)
+          .font(.caption)
+          .foregroundStyle(.secondary)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+      if mode == .onChange {
+        VStack(alignment: .leading, spacing: 8) {
+          Text("Failing means").font(.headline)
+          Stepper(
+            "\(consecutiveFailures) failed run\(consecutiveFailures == 1 ? "" : "s") in a row",
+            value: $consecutiveFailures,
+            in: 1...100
+          )
+          Stepper("or more than \(failureRate)% of recent runs failed", value: $failureRate, in: 5...100, step: 5)
+          Stepper("counting the last \(window) runs", value: $window, in: 2...200)
+          Stepper(
+            "Stopped means \(stoppedAfterIntervals) scheduled run\(stoppedAfterIntervals == 1 ? "" : "s") did not start",
+            value: $stoppedAfterIntervals,
+            in: 1...100
+          )
+          Toggle("Also tell me when it recovers", isOn: $recovered)
+        }
+        VStack(alignment: .leading, spacing: 4) {
+          Text("Tell me when…").font(.headline)
+          TextField("Optional, for example: a new lead appears", text: $tellMeWhen, axis: .vertical)
+            .lineLimit(2...4)
+            .textFieldStyle(.roundedBorder)
+          Text("Added to each run's prompt. A run that matches notifies you as usual.")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
+      }
+      if mode != .everyRun {
+        Text("Every run is still recorded with its chat under Settled. Approval requests and blocked runs always notify.")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+      if let saveError {
+        Label(saveError, systemImage: "exclamationmark.triangle.fill")
+          .font(.caption)
+          .foregroundStyle(.red)
+          .textSelection(.enabled)
+      }
+      HStack {
+        Spacer()
+        Button("Cancel") { dismiss() }
+          .keyboardShortcut(.cancelAction)
+          .disabled(isSaving)
+        Button {
+          saveError = nil
+          isSaving = true
+          Task { @MainActor in
+            // Thresholds are written only for the mode that uses them, so an
+            // untouched automation keeps a short workflow file.
+            let editsHealth = mode == .onChange
+            let saved = await store.setAgentWorkflowNotify(
+              workflow,
+              mode: mode,
+              consecutiveFailures: editsHealth ? consecutiveFailures : nil,
+              failureRate: editsHealth ? Double(failureRate) : nil,
+              window: editsHealth ? window : nil,
+              stoppedAfterIntervals: editsHealth ? stoppedAfterIntervals : nil,
+              recovered: editsHealth ? recovered : nil,
+              tellMeWhen: editsHealth ? tellMeWhen : nil
+            )
+            isSaving = false
+            if saved {
+              await store.refreshAgentWorkflowHealth()
+              dismiss()
+            } else {
+              saveError = store.errorText ?? "Celorga could not save these notification settings."
+            }
+          }
+        } label: {
+          if isSaving {
+            HStack(spacing: 6) {
+              ProgressView().controlSize(.small)
+              Text("Saving…")
+            }
+          } else {
+            Text("Save")
+          }
+        }
+        .keyboardShortcut(.defaultAction)
+        .buttonStyle(.borderedProminent)
+        .disabled(isSaving)
+      }
+    }
+    .padding(24)
+    .frame(width: 560)
   }
 }
 
