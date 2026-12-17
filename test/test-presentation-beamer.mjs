@@ -183,6 +183,16 @@ assert.equal(
   ),
   "pdflatex failed at generated line 54: File `diagram.png' not found.",
 );
+// A header macro's \errmessage reaches the slide preview with its line
+// instead of a bare exit status (the "Invalid screenshot" deck failure).
+assert.equal(
+  summarizeLatexFailure(
+    "./deck.tex:212: Invalid screenshot.\nl.212 \\companyscreen\n\n./deck.tex:212:  ==> Fatal error occurred, no output PDF file produced!",
+    "pdflatex",
+    1,
+  ),
+  "pdflatex failed at generated line 212: Invalid screenshot. (while reading: \\companyscreen)",
+);
 
 // #+SUBTITLE becomes \subtitle in the preamble.
 {

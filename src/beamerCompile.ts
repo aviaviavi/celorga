@@ -50,6 +50,19 @@ export function summarizeLatexFailure(
     return `${engine} failed at generated line ${fileError[1]}: ${fileError[2]!.trim()}`;
   }
 
+  // Any other error reported with -file-line-error, such as a deck header's
+  // \errmessage{Invalid screenshot}. Show the message and the generated line
+  // TeX was reading (its "l.N" context) instead of a bare exit status.
+  const otherError = /(?:^|\n)[^\n]*?\.tex:(\d+):\s*(?!\s*==>)([^\n]+)/m.exec(normalizedLog);
+  if (otherError) {
+    const lineNumber = otherError[1]!;
+    const context = new RegExp(`(?:^|\\n)l\\.${lineNumber}\\s+([^\\n]+)`).exec(normalizedLog)?.[1]?.trim();
+    const shownContext = context
+      ? ` (while reading: ${context.length > 120 ? `${context.slice(0, 117)}...` : context})`
+      : "";
+    return `${engine} failed at generated line ${lineNumber}: ${otherError[2]!.trim()}${shownContext}`;
+  }
+
   return `${engine} exited with status ${status ?? "unknown"}.`;
 }
 
