@@ -179,6 +179,63 @@ final class ClaudeCodeClientTests: XCTestCase {
     let events = await recorder.snapshot()
     XCTAssertEqual(events, ["session:session-new", "delta:Hi"])
   }
+
+  /// A Claude Code release without effort levels rejects `--effort` before
+  /// reading input; the turn reruns at its default effort instead of failing.
+  func testRunTurnRetriesWithoutEffortWhenClaudeCodeRejectsTheFlag() async throws {
+    let root = FileManager.default.temporaryDirectory
+      .appendingPathComponent("celorga-claude-effort-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let executable = root.appendingPathComponent("claude")
+    let attemptsLog = root.appendingPathComponent("attempts.txt")
+    let script = """
+    #!/bin/sh
+    for argument in "$@"; do
+      if [ "$argument" = "--effort" ]; then
+        echo effort >> "$ORG2_CLAUDE_TEST_ATTEMPTS"
+        echo "error: unknown option '--effort'" >&2
+        exit 1
+      fi
+    done
+    echo plain >> "$ORG2_CLAUDE_TEST_ATTEMPTS"
+    IFS= read -r line
+    printf '%s\\n' '{"type":"system","subtype":"init","session_id":"old-claude"}'
+    printf '%s\\n' '{"type":"result","subtype":"success","is_error":false,"session_id":"old-claude","result":"Answered"}'
+    cat > /dev/null
+    """
+    try script.write(to: executable, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
+    let recorder = ClaudeEventRecorder()
+    let client = ClaudeCodeClient(
+      executableURL: executable,
+      environment: [
+        "ORG2_CLAUDE_TEST_ATTEMPTS": attemptsLog.path,
+        "PATH": "/usr/bin:/bin",
+        "HOME": root.path
+      ]
+    ) { _, event in
+      await recorder.record(event)
+    }
+
+    let result = try await client.runTurn(
+      openOrgThreadID: UUID(),
+      existingSessionID: nil,
+      message: "Hello",
+      systemPrompt: "context",
+      attachments: [],
+      cwd: root,
+      model: nil,
+      reasoningEffort: "high",
+      sandboxAccess: .readOnly
+    )
+
+    XCTAssertEqual(result, ClaudeCodeTurnResult(sessionID: "old-claude", reply: "Answered"))
+    XCTAssertEqual(try String(contentsOf: attemptsLog, encoding: .utf8), "effort\nplain\n")
+    let events = await recorder.snapshot()
+    XCTAssertTrue(events.contains { $0.hasPrefix("warning:") && $0.contains("effort") }, "\(events)")
+    XCTAssertFalse(ClaudeCodeClient.rejectsEffortFlag(ClaudeCodeError.turnFailed("rate limited")))
+  }
 }
 
 final class ClaudeCodeSteeringTests: XCTestCase {

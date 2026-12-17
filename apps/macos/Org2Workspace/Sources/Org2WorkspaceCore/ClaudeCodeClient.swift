@@ -977,6 +977,15 @@ os._exit(status)
     }
   }
 
+  /// Whether Claude Code refused a turn because it does not know `--effort`.
+  /// Releases before effort levels exit with "error: unknown option
+  /// '--effort'" before reading any input.
+  nonisolated static func rejectsEffortFlag(_ error: Error) -> Bool {
+    guard case ClaudeCodeError.turnFailed(let detail) = error else { return false }
+    return detail.contains("unknown option '--effort'")
+      || detail.contains("unknown option \"--effort\"")
+  }
+
   public func runTurn(
     openOrgThreadID: UUID,
     existingSessionID: String?,
@@ -988,6 +997,52 @@ os._exit(status)
     reasoningEffort: String? = nil,
     sandboxAccess: CodexSandboxAccess,
     transport: ClaudeCodeTransport = .local
+  ) async throws -> ClaudeCodeTurnResult {
+    do {
+      return try await runTurnAttempt(
+        openOrgThreadID: openOrgThreadID,
+        existingSessionID: existingSessionID,
+        message: message,
+        systemPrompt: systemPrompt,
+        attachments: attachments,
+        cwd: cwd,
+        model: model,
+        reasoningEffort: reasoningEffort,
+        sandboxAccess: sandboxAccess,
+        transport: transport
+      )
+    } catch let error where Self.normalized(reasoningEffort) != nil && Self.rejectsEffortFlag(error) {
+      // An older Claude Code (often on another Mac) has no effort levels.
+      // Run the turn at its default effort instead of failing it.
+      await eventHandler(openOrgThreadID, .warning(
+        "This Claude Code does not support effort levels; the turn ran at its default effort. Update Claude Code to choose an effort."
+      ))
+      return try await runTurnAttempt(
+        openOrgThreadID: openOrgThreadID,
+        existingSessionID: existingSessionID,
+        message: message,
+        systemPrompt: systemPrompt,
+        attachments: attachments,
+        cwd: cwd,
+        model: model,
+        reasoningEffort: nil,
+        sandboxAccess: sandboxAccess,
+        transport: transport
+      )
+    }
+  }
+
+  private func runTurnAttempt(
+    openOrgThreadID: UUID,
+    existingSessionID: String?,
+    message: String,
+    systemPrompt: String,
+    attachments: [AIChatAttachment],
+    cwd: URL,
+    model: String?,
+    reasoningEffort: String?,
+    sandboxAccess: CodexSandboxAccess,
+    transport: ClaudeCodeTransport
   ) async throws -> ClaudeCodeTurnResult {
     if transport == .local, executableURL == nil { throw ClaudeCodeError.executableNotFound }
     // Guidance may be written just as Claude Code exits; report that as an
