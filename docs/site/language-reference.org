@@ -670,7 +670,7 @@ Headlines below a slide become presentation groups. Legacy properties remain acc
 | =SLIDE_REVEAL= | =BEAMER_ACT= | overlay such as =<2->= or =3-= |
 | =SLIDE_ROLE: note= | =BEAMER_ENV: note= | speaker note content |
 
-The =:B_note:= tag is also accepted for legacy notes. Source blocks make their frame =fragile=. Lists, nested blocks, quotes, tables, links, inline emphasis, images, and =#+ATTR_LATEX= image sizing render through the shared syntax tree. A table whose cells are too wide for a slide becomes a full-width =tabularx=: short columns keep their natural width and long ones wrap. =#+ATTR_LATEX: :align SPEC= sets the column spec yourself, for example =:align lp{6cm}l=. A =#+RESULTS:= image immediately following a source block is omitted from Beamer output, matching Org's default code-export behavior.
+The =:B_note:= tag is also accepted for legacy notes. Source blocks make their frame =fragile=. Lists, nested blocks, quotes, tables, links, inline emphasis, images, and =#+ATTR_LATEX= image sizing render through the shared syntax tree. A table whose cells are too wide for a slide becomes a full-width =tabularx=: short columns keep their natural width and long ones wrap. If a =#+BEAMER_HEADER:= or =#+LATEX_HEADER:= line redefines =\tabular= to restyle tables, wide tables stay plain =tabular= so that styling still applies. =#+ATTR_LATEX: :align SPEC= sets the column spec yourself, for example =:align lp{6cm}l=. A =#+RESULTS:= image immediately following a source block is omitted from Beamer output, matching Org's default code-export behavior.
 
 Backend-specific escape hatches remain explicit and reviewable:
 

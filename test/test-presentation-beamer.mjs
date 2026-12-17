@@ -260,6 +260,22 @@ assert.equal(
     `* S\n** Plan\n#+ATTR_LATEX: :align |l|p{6cm}| :width 0.8\\linewidth\n| Quarter | Work |\n| Q1 | ${long} |\n`,
   ));
   assert.ok(alignedThenOther.tex.includes("\\begin{tabular}{|l|p{6cm}|}"));
+
+  // A deck header that restyles \tabular keeps plain tabular for wide tables,
+  // so its styling still applies (the LFX roadmap deck regression).
+  const restyled = renderPresentationToBeamer(parseOrgToCanonicalAst(
+    `#+BEAMER_HEADER: \\let\\lftabular\\tabular\n#+BEAMER_HEADER: \\renewcommand{\\tabular}[1]{\\lftabular{ll}}\n* S\n** Plan\n| Quarter | Work |\n|-+-|\n| Q1 | ${long} |\n`,
+  ));
+  assert.ok(restyled.tex.includes("\\begin{tabular}{ll}"), restyled.tex);
+  assert.equal(restyled.tex.includes("\\begin{tabularx}"), false);
+  const unrelated = renderPresentationToBeamer(parseOrgToCanonicalAst(
+    `#+BEAMER_HEADER: \\let\\lftabular\\tabular\n* S\n** Plan\n| Quarter | Work |\n|-+-|\n| Q1 | ${long} |\n`,
+  ));
+  assert.ok(unrelated.tex.includes("\\begin{tabularx}"), "saving \\tabular under another name is not a redefinition");
+  const afterRestyled = renderPresentationToBeamer(parseOrgToCanonicalAst(
+    `* S\n** Plan\n| Quarter | Work |\n|-+-|\n| Q1 | ${long} |\n`,
+  ));
+  assert.ok(afterRestyled.tex.includes("\\begin{tabularx}"), "the header setting does not leak into the next deck");
 }
 
 console.log("presentation beamer tests passed");

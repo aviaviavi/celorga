@@ -718,15 +718,28 @@ function renderList(node: ListNode): string {
 // than fits on a slide, the table becomes a full-width =tabularx=: short
 // columns stay =l= and long ones become wrapping =X= columns, so long text
 // stays on the slide. =#+ATTR_LATEX: :align SPEC= overrides the column spec
-// of a plain =tabular=, as in Org.
+// of a plain =tabular=, as in Org. A deck whose header redefines =\tabular=
+// (to restyle every table) keeps plain =tabular= for wide tables too, so its
+// styling still applies.
 const TABLE_NATURAL_WIDTH_CHARACTERS = 60;
 const TABLE_SHORT_COLUMN_CHARACTERS = 16;
 
 type TableLayout = { environment: "tabular" | "tabularx"; spec: string };
 
+// Set while a deck renders: its header redefines =\tabular=.
+let headerRedefinesTabular = false;
+
+export function latexHeadersRedefineTabular(headers: readonly string[]): boolean {
+  return headers.some((header) =>
+    /\\(?:renewcommand|providecommand|newcommand|DeclareRobustCommand|def|gdef|edef|xdef|let)\s*\*?\s*\{?\s*\\tabular(?![A-Za-z@*])/.test(header)
+    || /\\renewenvironment\s*\*?\s*\{\s*tabular\s*\}/.test(header),
+  );
+}
+
 function tableLayout(rows: Array<{ cells: string[] }>, columnCount: number, latexAttributes?: string): TableLayout {
   const align = /(?:^|\s):align\s+(.+?)(?=\s+:[A-Za-z-]+(?:\s|$)|\s*$)/i.exec(String(latexAttributes || ""))?.[1];
   if (align) return { environment: "tabular", spec: align };
+  if (headerRedefinesTabular) return { environment: "tabular", spec: "l".repeat(columnCount) };
   const widths = Array.from({ length: columnCount }, (_, index) =>
     Math.max(1, ...rows.map((row) => (row.cells[index] || "").trim().length)),
   );
@@ -1092,6 +1105,16 @@ function renderThemeCommand(command: string, value: string | undefined): string 
 
 export function renderPresentationToBeamer(doc: DocumentNode): BeamerRenderResult {
   const presentation = compilePresentation(doc);
+  const previousHeaderRedefinesTabular = headerRedefinesTabular;
+  headerRedefinesTabular = latexHeadersRedefineTabular(presentation.metadata.latexHeaders);
+  try {
+    return renderCompiledPresentationToBeamer(presentation);
+  } finally {
+    headerRedefinesTabular = previousHeaderRedefinesTabular;
+  }
+}
+
+function renderCompiledPresentationToBeamer(presentation: PresentationDocument): BeamerRenderResult {
   const diagnostics = presentation.diagnostics;
   const metadata = presentation.metadata;
   const classOptions = metadata.classOptions.length > 0 ? `[${metadata.classOptions.join(",")}]` : "";
