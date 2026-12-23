@@ -261,6 +261,22 @@ read them through the normal authorized corpus tools when needed.</p>
 <p>Use <code>celorga embed resolve --target id:STABLE-ID --file notes/host.org --dir CORPUS --json</code> to validate a live note or heading reference. The read-only response supplies a portable <code>#+EMBED:</code> directive and source citation, without copying canonical content. <code>file:relative/note.org</code> embeds a whole note; ID resolution preserves compiled corpus semantics and rejects duplicates. An Org 10 search option such as <code>id:STABLE-ID::launch window</code> embeds the heading section that contains <code>&lt;&lt;launch window&gt;&gt;</code>. For a citation that survives file moves, use <code>[[id:STABLE-ID::42]]</code> (line 42 of the note that holds the ID); see the language reference for every search form. Celorga renders and refreshes these references inside the active corpus. HTML and reading-layout PDF exports keep references without fetching source content, and <code>publish document</code> emits a target-free omission marker. See <a href="editors-macos.html">the Mac workspace guide</a> for the insertion UI and bounded rendering behavior.</p>
 </section>
 <section class="org2-headline level-1">
+<h1 id="links-that-open-celorga">Links that open Celorga</h1>
+<p>A <code>celorga://</code> URL opens a chat, note, heading, or file in the Celorga app on the user's Mac or iPhone, from any app that shows a link: WhatsApp, Messages, Slack, email, or a browser.</p>
+<table>
+<thead>
+<tr><th>URL</th><th>Opens</th></tr>
+</thead>
+<tbody>
+<tr><td><code>celorga://thread/THREAD_ID</code></td><td>an AI chat</td></tr>
+<tr><td><code>celorga://id/ID</code></td><td>the note or heading with that <code>:ID:</code></td></tr>
+<tr><td><code>celorga://file/notes/note.org?line=42</code></td><td>a corpus-relative file, optionally at a line</td></tr>
+<tr><td><code>celorga://open?target=TARGET</code></td><td>an <code>id:</code>, corpus-relative <code>file:</code>, or <code>org2-chat:</code> Org link target, such as <code>file:notes/note.org::*Heading</code></td></tr>
+</tbody>
+</table>
+<p>Use them whenever a message leaves Celorga, because <code>id:</code> and <code>file:</code> links do not open in other apps. Inside Celorga, <code>[[celorga://thread/THREAD_ID][chat title]]</code> links a chat in a reply or note, and Org <code>id:</code> and <code>file:</code> links keep working as before. File paths are relative to the corpus root; absolute paths and <code>..</code> are rejected, because the link may be opened on another device. The Mac app claims the scheme only in its daily build, so a development build installed beside it does not take links over.</p>
+</section>
+<section class="org2-headline level-1">
 <h1 id="interactive-html-in-celorga">Interactive HTML in Celorga</h1>
 <p>For a diagram, game board, simulation, calculator, or other interactive view directly in AI chat, reply with a completed <code>#+begin_src html</code> block containing HTML, CSS, inline SVG, and inline <code>&lt;script&gt;</code>. The app runs it as a live preview with expandable source, sized to its content; <code>#+begin_src html :height 480</code> fixes the height instead. Scripts may load libraries, styles, fonts, images, and data over HTTPS. The preview runs in an opaque-origin sandbox, so it cannot read or script the chat, the corpus, local files, or the app; put any corpus data the page needs inline. To keep a page as a durable file, use the reviewed workspace tools to create a <code>.html</code>, <code>.htm</code>, or <code>.xhtml</code> file and link it from chat. Existing files still require a read and SHA-bound replacement preview.</p>
 <p>To ask the user to decide (yes/no, one of several options, or several at once), end the reply with a <code>#+begin_src choices</code> block: an optional question line, one <code>- option</code> line per answer, and <code>#+end_src</code>. Add <code>:multiple</code> after <code>choices</code> to allow several. The macOS app and the paired iPhone show the options as buttons and send the picked option text as the user's next message without touching the composer's draft; the user can still type another answer.</p>
