@@ -3440,16 +3440,20 @@ public final class WorkspaceStore {
   public internal(set) var sourceBlockRunsRenderSignature = WorkspaceStore.sourceBlockRunsRenderSignature(for: [:])
   public var backlinks: BacklinksPayload? {
     didSet {
-      rebuildBacklinkDisplayCache()
+      guard backlinks == nil else { return }
+      nodeContext = nil
+      nodeContextChats = []
     }
   }
+  /// What the selected note is connected to, for the Context pane.
+  public internal(set) var nodeContext: NodeContextPayload?
+  public internal(set) var nodeContextChats: [AIChatSearchResult] = []
+  /// Shows only linked notes in the Context pane.
+  public var nodeContextLinksOnly = false
   public internal(set) var entityActionItems: NodeActionItemsPayload?
   public internal(set) var isLoadingEntityActionItems = false
-  public internal(set) var backlinkFileGroups: [BacklinkFileGroup] = []
-  public internal(set) var relatedBacklinkNodes: [RelatedBacklinkNode] = []
   public var isNodeContextPanePresented = false
   public var nodeContextTab: NodeContextTab = .overview
-  public var expandedBacklinkFileIDs: Set<String> = []
   public var isBuildingNodeBrief = false
   public internal(set) var currentNodeBriefArtifact: NodeBriefArtifact?
   public var isLoadingAgenda = false
@@ -4178,7 +4182,7 @@ public final class WorkspaceStore {
   var sourceEditorCommandGeneration = 0
   var backlinksLoadGeneration = 0
   var backlinksLoadTask: Task<Void, Never>?
-  var backlinksSelectionIdleDelayNanoseconds: UInt64 = 250_000_000
+  var backlinksSelectionIdleDelayNanoseconds: UInt64 = 60_000_000
   var backlinksLoaderForTesting: (@Sendable (WorkspaceLocation) async throws -> BacklinksPayload?)?
   var workspaceNavigationBackStack: [WorkspaceNavigationSnapshot] = [] {
     didSet {
@@ -5122,8 +5126,6 @@ public enum WorkspaceSearchMode: String, CaseIterable, Identifiable, Sendable {
 
 public enum NodeContextTab: String, CaseIterable, Identifiable, Sendable {
   case overview
-  case references
-  case related
   case connections
   case brief
 
@@ -5131,58 +5133,10 @@ public enum NodeContextTab: String, CaseIterable, Identifiable, Sendable {
 
   public var title: String {
     switch self {
-    case .overview: "Overview"
-    case .references: "References"
-    case .related: "Related"
+    case .overview: "Connections"
     case .connections: "Graph"
     case .brief: "Brief"
     }
-  }
-}
-
-public struct BacklinkFileGroup: Identifiable, Hashable, Sendable {
-  public let file: String
-  public let relativePath: String
-  public let backlinks: [BacklinkItem]
-
-  public init(file: String, relativePath: String, backlinks: [BacklinkItem]) {
-    self.file = file
-    self.relativePath = relativePath
-    self.backlinks = backlinks
-  }
-
-  public var id: String { file }
-  public var count: Int { backlinks.count }
-  public var displayTitle: String {
-    URL(fileURLWithPath: relativePath).lastPathComponent
-  }
-}
-
-public struct RelatedBacklinkNode: Identifiable, Hashable, Sendable {
-  public let id: String
-  public let idValue: String?
-  public let title: String
-  public let referenceCount: Int
-  public let fileCount: Int
-  public let primaryPath: String
-  public let examples: [String]
-
-  public init(
-    id: String,
-    idValue: String?,
-    title: String,
-    referenceCount: Int,
-    fileCount: Int,
-    primaryPath: String,
-    examples: [String]
-  ) {
-    self.id = id
-    self.idValue = idValue
-    self.title = title
-    self.referenceCount = referenceCount
-    self.fileCount = fileCount
-    self.primaryPath = primaryPath
-    self.examples = examples
   }
 }
 

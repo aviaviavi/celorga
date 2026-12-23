@@ -2407,7 +2407,8 @@ extension WorkspaceStore {
         id: continuation.id,
         title: continuation.title,
         messages: [],
-        org2References: continuation.org2References
+        org2References: continuation.org2References,
+        requestsTitle: continuation.requestsTitle
       ))
       turnMessage = Self.openCodeTurnMessage(turnMessage, prefixing: updates)
     }

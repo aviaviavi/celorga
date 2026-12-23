@@ -103,7 +103,7 @@ final class AIChatSharedRoomDefaultDestinationTests: XCTestCase {
     let title = try XCTUnwrap(store.selectedAIChatThread?.title)
     XCTAssertNotEqual(title, "Shared AI Room")
     XCTAssertFalse(title.contains("@"), title)
-    XCTAssertEqual(title, "Plan launch checklist")
+    XCTAssertEqual(title, "Plan the launch checklist")
 
     await store.sendAIChatMessage(text: "@codex now something else entirely")
     XCTAssertEqual(store.selectedAIChatThread?.title, title, "Later messages keep the room's title")

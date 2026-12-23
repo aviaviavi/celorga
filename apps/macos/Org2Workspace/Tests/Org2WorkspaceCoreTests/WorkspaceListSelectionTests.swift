@@ -153,12 +153,12 @@ final class WorkspaceListSelectionTests: XCTestCase {
       .deletingLastPathComponent()
       .deletingLastPathComponent()
       .deletingLastPathComponent()
-    let contentViewSource = packageRoot
-      .appendingPathComponent("Sources/Org2WorkspaceCore/ContentView.swift")
-    let source = try SplitSourceText.read(contentViewSource)
+    let source = try String(
+      contentsOf: packageRoot.appendingPathComponent("Sources/Org2WorkspaceCore/NodeContextPane.swift"), encoding: .utf8
+    )
     let contextPaneStart = try XCTUnwrap(source.range(of: "struct NodeContextPane: View"))
     let overviewStart = try XCTUnwrap(
-      source.range(of: "struct NodeContextOverview: View", range: contextPaneStart.upperBound..<source.endIndex)
+      source.range(of: "struct NodeContextConnections: View", range: contextPaneStart.upperBound..<source.endIndex)
     )
     let contextPane = source[contextPaneStart.lowerBound..<overviewStart.lowerBound]
 

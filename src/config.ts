@@ -356,7 +356,7 @@ function matchesPattern(filePath: string, pattern: string): boolean {
   return normalizedPath === normalizedPattern || normalizedPath.startsWith(normalizedPattern + "/");
 }
 
-function shouldIgnore(filePath: string, ignorePatterns: string[]): boolean {
+export function shouldIgnore(filePath: string, ignorePatterns: string[]): boolean {
   const baseName = path.basename(filePath);
   if (
     baseName.startsWith(".syncthing.") ||

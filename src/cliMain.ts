@@ -12819,7 +12819,16 @@ Flags:
     }
 
     const backlinks: Backlink[] = [];
-    const titleIndex = buildRoamTitleIndex(files);
+    // Only a file that contains the target ID can define a title for it, so
+    // the other files need no full parse to resolve title links.
+    const targetText = backlinksId.toLowerCase();
+    const titleIndex = buildRoamTitleIndex(files.filter((filePath) => {
+      try {
+        return fs.readFileSync(filePath, "utf8").toLowerCase().includes(targetText);
+      } catch {
+        return false;
+      }
+    }));
     const resolveWikiLinkIds = (label: string): string[] => {
       const key = normalizeRoamLinkLabel(label);
       if (!key) return [];

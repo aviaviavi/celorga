@@ -2949,6 +2949,11 @@ extension WorkspaceStore {
       return
     }
 
+    if testLoader == nil, let corpusRoot, cli.hasSearchService,
+       await loadNodeContext(for: location, corpusRoot: corpusRoot, generation: generation) {
+      return
+    }
+
     while isLoadingEntrySource || isRenderingEntrySource {
       guard !Task.isCancelled,
             generation == backlinksLoadGeneration,
@@ -3003,44 +3008,6 @@ extension WorkspaceStore {
       backlinks = nil
       errorText = error.localizedDescription
     }
-  }
-
-  func rebuildBacklinkDisplayCache() {
-    guard let backlinks else {
-      backlinkFileGroups = []
-      relatedBacklinkNodes = []
-      return
-    }
-    let grouped = Dictionary(grouping: backlinks.backlinks, by: \.file)
-    backlinkFileGroups = grouped.map { file, items in
-      let sortedItems = items.sorted {
-        if $0.line != $1.line { return $0.line < $1.line }
-        return $0.srcTitle.localizedCaseInsensitiveCompare($1.srcTitle) == .orderedAscending
-      }
-      return BacklinkFileGroup(
-        file: file,
-        relativePath: relativePath(file),
-        backlinks: sortedItems
-      )
-    }
-    .sorted { lhs, rhs in
-      if lhs.count != rhs.count { return lhs.count > rhs.count }
-      return lhs.relativePath.localizedStandardCompare(rhs.relativePath) == .orderedAscending
-    }
-    relatedBacklinkNodes = Self.relatedBacklinkNodes(
-      from: backlinks.backlinks,
-      relativePathForFile: { [weak self] file in
-        self?.relativePath(file) ?? file
-      }
-    )
-  }
-
-  public var backlinkFileCount: Int {
-    backlinkFileGroups.count
-  }
-
-  public var backlinkReferenceCount: Int {
-    backlinks?.backlinks.count ?? 0
   }
 
   nonisolated private static func nodeBriefDisplayTitle(

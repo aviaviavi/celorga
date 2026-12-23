@@ -162,7 +162,7 @@
       <p class="celorga-feature-links"><a href="workflows.html">Everyday workflows</a></p>
     </div>
     <div class="celorga-feature-media">
-      <figure><img src="assets/screenshots/macos-workspace-context.png?v=20261009" alt="A Celorga project note with open work and an AI brief in the Context pane" loading="lazy" /><figcaption>The Context pane: backlinks, related notes, graph, and a brief.</figcaption></figure>
+      <figure><img src="assets/screenshots/macos-workspace-context.png?v=20261009" alt="A Celorga project note with open work and an AI brief in the Context pane" loading="lazy" /><figcaption>The Context pane: linked and related notes, chats, a graph, and a brief.</figcaption></figure>
     </div>
   </section>
 

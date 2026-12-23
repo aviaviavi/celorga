@@ -37,10 +37,15 @@ export function connectionFiles(root: string): string[] {
 export function findUnlinkedMentions(
   content: string, file: string, index: Map<string, RoamLinkifyCandidate[]>, targetId?: string,
 ): RoamMention[] {
+  const lowerContent = content.toLowerCase();
+  // Narrow to labels this scan can report before parsing: most files name none.
+  const present = [...index].filter(([, candidates]) => (!targetId || candidates.some(candidate => candidate.id === targetId))
+    && candidates.some(candidate => lowerContent.includes(candidate.label.toLowerCase()))).map(([label]) => label);
+  if (!present.length) return [];
   const ownNodes = collectRoamNodesForIndex(content, file);
   const ownIDs = new Set(ownNodes.map(node => node.id));
   const ownLabels = new Set(ownNodes.flatMap(node => node.labels.map(normalizeRoamLinkLabel)));
-  const labels = [...index.keys()].filter(isRoamLinkifyLabelEligible).filter(label => !isRoamLinkifyGenericLabel(label))
+  const labels = present.filter(isRoamLinkifyLabelEligible).filter(label => !isRoamLinkifyGenericLabel(label))
     .filter(label => !ownLabels.has(label) && !/[\[\]\r\n]/.test(label)).sort((a, b) => b.length - a.length || a.localeCompare(b));
   const revision = guardedContentRevision(content);
   const mentions: RoamMention[] = [];
@@ -115,7 +120,8 @@ export function readRoamConnections(root: string, options: { id?: string; file?:
   const mentions: RoamMention[] = [];
   let mentionsTruncated = false;
   if (focus) {
-    const index = buildRoamLinkifyIndex(files);
+    const focusId = focus.id;
+    const index = new Map([...buildRoamLinkifyIndex(files)].filter(([, candidates]) => candidates.some(candidate => candidate.id === focusId)));
     for (const file of files) {
       if (path.relative(path.resolve(root), file).split(path.sep)[0] === "raw") continue;
       for (const mention of findUnlinkedMentions(fs.readFileSync(file, "utf8"), file, index, focus.id)) {
@@ -128,6 +134,19 @@ export function readRoamConnections(root: string, options: { id?: string; file?:
   return { $schema: "org2:connections:v1", root, scannedFiles: files.length, neighborhood, mentions, mentionsTruncated };
 }
 
+/**
+ * Files that can define the target or share one of its labels. Parsing only
+ * these keeps a single link action quick on a large corpus.
+ */
+function filesNamingTarget(files: string[], target: string): string[] {
+  const texts = files.map(file => ({ file, text: fs.readFileSync(file, "utf8").toLowerCase() }));
+  const labels = texts.filter(({ text }) => text.includes(target))
+    .flatMap(({ file }) => collectRoamNodesForIndex(fs.readFileSync(file, "utf8"), file, true))
+    .filter(node => node.id === target).flatMap(node => node.labels.map(label => label.toLowerCase()));
+  return texts.filter(({ file, text }) => text.includes(target)
+    || labels.some(label => text.includes(label) || path.basename(file).toLowerCase().includes(label))).map(({ file }) => file);
+}
+
 export function linkRoamMention(root: string, options: { file: string; mention: string; target: string; revision: string; apply?: boolean }) {
   const files = connectionFiles(root);
   const file = path.resolve(options.file);
@@ -135,13 +154,14 @@ export function linkRoamMention(root: string, options: { file: string; mention: 
   if (path.relative(path.resolve(root), file).split(path.sep)[0] === "raw") throw new Error("Raw captures are immutable; link a reviewable or canonical source instead.");
   const snapshot = readGuardedFile(file);
   if (snapshot.revision !== options.revision) throw new Error("Mention source changed. Refresh connections before linking.");
-  const index = buildRoamLinkifyIndex(files);
   const target = options.target.toLowerCase();
   if (!/^[^\s\[\]<>]+$/.test(target)) throw new Error("Target ID cannot be represented as an Org ID link.");
+  const naming = filesNamingTarget(files, target);
+  const index = buildRoamLinkifyIndex(naming);
   const mention = findUnlinkedMentions(snapshot.content, file, index, target).find(item => item.id === options.mention);
   if (!mention || !mention.candidates.some(candidate => candidate.id === target)) throw new Error("Mention or target changed. Refresh connections before linking.");
   // Duplicate IDs cannot safely identify a destination, even after an explicit choice.
-  const occurrences = files.flatMap(source => collectRoamNodesForIndex(fs.readFileSync(source, "utf8"), source, true)).filter(node => node.id === target);
+  const occurrences = naming.flatMap(source => collectRoamNodesForIndex(fs.readFileSync(source, "utf8"), source, true)).filter(node => node.id === target);
   if (occurrences.length !== 1) throw new Error("Target ID is duplicated; resolve the duplicate before linking.");
   const lines = snapshot.content.split(/(?<=\n)/);
   const oldLine = lines[mention.line - 1]!;

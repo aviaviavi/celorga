@@ -1382,7 +1382,8 @@ extension WorkspaceStore {
       id: thread.id,
       title: thread.title,
       messages: Array(messages.reversed()),
-      org2References: references
+      org2References: references,
+      requestsTitle: Self.hasAutomaticAIChatThreadTitle(thread)
     )
   }
 

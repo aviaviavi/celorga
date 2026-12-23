@@ -1765,6 +1765,10 @@ extension WorkspaceStore {
     replyID: UUID? = nil
   ) -> UUID {
     let targetTranscriptURL = transcriptURL ?? aiChatTranscriptURL
+    let (reply, agentTitle) = AIChatAgentTitle.extract(from: reply)
+    if let agentTitle {
+      applyAgentAIChatThreadTitle(agentTitle, to: threadID, transcriptURL: targetTranscriptURL)
+    }
     var messages = aiChatMessages(for: threadID, transcriptURL: targetTranscriptURL)
     if let replyID, messages.contains(where: { $0.id == replyID }) {
       // Another host already delivered this exact turn; only settle it here.
@@ -1938,7 +1942,7 @@ extension WorkspaceStore {
     authorRuntime: AIChatRuntime? = nil,
     authorDestinationID: String? = nil
   ) -> Bool {
-    let trimmed = reply.trimmingCharacters(in: .whitespacesAndNewlines)
+    let trimmed = AIChatAgentTitle.extract(from: reply).reply.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty,
           !stoppedAIChatThreadIDs.contains(threadID),
           let thread = aiChatThread(threadID, transcriptURL: transcriptURL)

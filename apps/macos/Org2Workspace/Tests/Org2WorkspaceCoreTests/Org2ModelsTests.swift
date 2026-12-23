@@ -2783,7 +2783,7 @@ final class Org2ModelsTests: XCTestCase {
       )
     ])
 
-    XCTAssertEqual(title, "Fix alignment cursor tag above")
+    XCTAssertEqual(title, "Fix the alignment of the cursor with the tag above")
   }
 
   func testAIChatThreadTitleSkipsFillerOpenings() {
@@ -2794,7 +2794,7 @@ final class Org2ModelsTests: XCTestCase {
       )
     ])
 
-    XCTAssertEqual(title, "Thread nav still bit clunky")
+    XCTAssertEqual(title, "Our thread nav is still a bit clunky")
   }
 
   @MainActor
@@ -12280,16 +12280,8 @@ final class Org2ModelsTests: XCTestCase {
       store.backlinks?.backlinks.count == 3
     }
 
-    XCTAssertEqual(store.backlinkReferenceCount, 3)
-    XCTAssertEqual(store.backlinkFileCount, 2)
-    XCTAssertEqual(store.backlinkFileGroups.first?.file, firstSource.path)
-    XCTAssertEqual(store.backlinkFileGroups.first?.count, 2)
-
-    let firstGroup = try XCTUnwrap(store.backlinkFileGroups.first)
-    store.toggleBacklinkFileGroup(firstGroup)
-    XCTAssertTrue(store.expandedBacklinkFileIDs.contains(firstGroup.id))
-    store.toggleBacklinkFileGroup(firstGroup)
-    XCTAssertFalse(store.expandedBacklinkFileIDs.contains(firstGroup.id))
+    XCTAssertEqual(Set(store.nodeContext?.related.map(\.file) ?? []), [firstSource.path, secondSource.path])
+    XCTAssertEqual(store.nodeContext?.related.first { $0.file == firstSource.path }?.count, 2)
 
     store.createAIChatThread(runtime: .openClaw)
     let originalThreadID = try XCTUnwrap(store.selectedAIChatThreadID)
@@ -12366,61 +12358,6 @@ final class Org2ModelsTests: XCTestCase {
     let requestMessages = try XCTUnwrap(recordedCalls.first)
     XCTAssertEqual(requestMessages.first?.content, "Existing context")
     XCTAssertTrue(requestMessages.last?.content.contains("Generate a concise, source-cited briefing for the selected Celorga node \"Target Node\"") == true)
-  }
-
-  func testRelatedBacklinkNodesFilterGenericStructuralHeadingsAndKeepEvidence() {
-    let backlinks = [
-      BacklinkItem(
-        srcId: "summary-id",
-        srcTitle: "Summary",
-        file: "/corpus/meetings/a.org2",
-        line: 2,
-        context: "Summary mentions [[id:scarf][Scarf]]."
-      ),
-      BacklinkItem(
-        srcId: "raw-id",
-        srcTitle: "Raw transcript",
-        file: "/corpus/meetings/a.org2",
-        line: 8,
-        context: "Raw transcript mentions Scarf."
-      ),
-      BacklinkItem(
-        srcId: "pilot-id",
-        srcTitle: "Pilot relaunch details",
-        file: "/corpus/projects/pilot.org2",
-        line: 10,
-        context: "Scarf pilot relaunch should include weekly usage notes."
-      ),
-      BacklinkItem(
-        srcId: "pilot-id",
-        srcTitle: "Pilot relaunch details",
-        file: "/corpus/meetings/b.org2",
-        line: 4,
-        context: "Discussed Scarf data infrastructure during relaunch planning."
-      ),
-      BacklinkItem(
-        srcId: "todo-id",
-        srcTitle: "TODO Make org2 answer relationship questions like Scarf advisors",
-        file: "/corpus/tasks.org2",
-        line: 20,
-        context: "Use Scarf advisors as a target workflow."
-      )
-    ]
-
-    let related = WorkspaceStore.relatedBacklinkNodes(from: backlinks) { file in
-      file.replacingOccurrences(of: "/corpus/", with: "")
-    }
-
-    XCTAssertEqual(related.map(\.title), [
-      "Pilot relaunch details",
-      "TODO Make org2 answer relationship questions like Scarf advisors"
-    ])
-    XCTAssertEqual(related.first?.referenceCount, 2)
-    XCTAssertEqual(related.first?.fileCount, 2)
-    XCTAssertEqual(related.first?.primaryPath, "meetings/b.org2:5")
-    XCTAssertEqual(related.first?.examples.count, 2)
-    XCTAssertTrue(WorkspaceStore.isGenericRelatedBacklinkTitle("Details"))
-    XCTAssertFalse(WorkspaceStore.isGenericRelatedBacklinkTitle("Pilot relaunch details"))
   }
 
   func testNodeBriefArtifactBodyDropsOrgMetadata() {

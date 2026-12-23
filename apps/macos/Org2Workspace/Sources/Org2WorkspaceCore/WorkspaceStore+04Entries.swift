@@ -2858,7 +2858,8 @@ extension WorkspaceStore {
 
   public func showSourceEditorBacklinks(at line: Int) {
     guard isEditingEntry, let source = selectedEntrySource else { return }
-    nodeContextTab = .references
+    nodeContextTab = .overview
+    nodeContextLinksOnly = true
     isNodeContextPanePresented = true
     let absoluteLine = source.startLine + max(1, line) - 1
     statusText = "Loading references for line \(absoluteLine)"
@@ -2882,6 +2883,19 @@ extension WorkspaceStore {
     }
 
     do {
+      if cli.hasSearchService {
+        let context = try await cli.nodeContext(file: source.file, line: line, corpusRoot: corpusRoot)
+        guard generation == backlinksLoadGeneration,
+              isEditingEntry,
+              selectedEntrySource?.id == source.id
+        else { return }
+        applyNodeContext(context, generation: generation)
+        let count = context.backlinks.count
+        statusText = count == 0
+          ? "No references for this heading"
+          : "Loaded \(count) reference\(count == 1 ? "" : "s")"
+        return
+      }
       let lookup: OrgIDLookupPayload = try await cli.runJSON([
         "id", "get",
         "--file", source.file,

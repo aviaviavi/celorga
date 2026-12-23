@@ -22,6 +22,21 @@ struct Org2SearchServiceRequest: Encodable, Sendable {
   /// With no query: bring the worker's index of `rootDir` up to date with
   /// the files now, rereading only changed files.
   var refresh: Bool? = nil
+  /// With no query: what a note is connected to.
+  var nodeContext: NodeContextServiceRequest? = nil
+  /// With no query: the local graph around a note, or its linkable mentions.
+  var connections: NodeContextServiceRequest? = nil
+}
+
+/// Names a note for the Context pane. `depth` and `mentions` apply to
+/// `connections` only.
+struct NodeContextServiceRequest: Encodable, Sendable {
+  var file: String? = nil
+  var line: Int? = nil
+  var id: String? = nil
+  var limit: Int? = nil
+  var depth: Int? = nil
+  var mentions: Bool? = nil
 }
 
 /// The `files` part of a worker request. Omitting `query` only loads (or
@@ -38,6 +53,8 @@ private struct Org2SearchServiceResponse: Decodable, Sendable {
   let warmed: Bool?
   let indexed: SearchIndexBuildPayload?
   let files: MacFileSearchPayload?
+  let nodeContext: NodeContextPayload?
+  let connections: NodeConnectionsPayload?
   let error: String?
 }
 
@@ -140,6 +157,50 @@ actor Org2SearchServicePool {
       throw Org2CLIError.commandFailed(status: 1, message: "The search service did not refresh the index.")
     }
     return indexed
+  }
+
+  func nodeContext(
+    _ node: NodeContextServiceRequest,
+    corpusRoot: URL,
+    repoRoot: URL,
+    nodePath: String?,
+    timeout: TimeInterval
+  ) async throws -> NodeContextPayload {
+    var request = Self.indexRequest(corpusRoot: corpusRoot)
+    request.nodeContext = node
+    let response = try await worker(repoRoot: repoRoot, nodePath: nodePath).send(request, timeout: timeout)
+    guard let payload = response.nodeContext else {
+      throw Org2CLIError.commandFailed(status: 1, message: "The search service returned no context.")
+    }
+    return payload
+  }
+
+  func connections(
+    _ node: NodeContextServiceRequest,
+    corpusRoot: URL,
+    repoRoot: URL,
+    nodePath: String?,
+    timeout: TimeInterval
+  ) async throws -> NodeConnectionsPayload {
+    var request = Self.indexRequest(corpusRoot: corpusRoot)
+    request.connections = node
+    let response = try await worker(repoRoot: repoRoot, nodePath: nodePath).send(request, timeout: timeout)
+    guard let payload = response.connections else {
+      throw Org2CLIError.commandFailed(status: 1, message: "The search service returned no connections.")
+    }
+    return payload
+  }
+
+  private static func indexRequest(corpusRoot: URL) -> Org2SearchServiceRequest {
+    Org2SearchServiceRequest(
+      id: UUID().uuidString.lowercased(),
+      rootDir: corpusRoot.standardizedFileURL.path,
+      query: nil,
+      limit: nil,
+      context: nil,
+      sort: nil,
+      recursive: true
+    )
   }
 
   func warm(corpusRoot: URL, mounts: [String]?, repoRoot: URL, nodePath: String?, timeout: TimeInterval) async throws {
@@ -410,6 +471,32 @@ extension Org2CLI {
   /// a large corpus; this takes a fraction of one.
   func refreshSearchServiceIndex(corpusRoot: URL, timeout: TimeInterval = 180) async throws -> SearchIndexBuildPayload {
     try await Org2SearchServicePool.shared.refresh(
+      corpusRoot: corpusRoot,
+      repoRoot: repoRoot,
+      nodePath: runtimeNodePath,
+      timeout: timeout
+    )
+  }
+
+  /// What a note links to, is linked from, and is about, from the warm search
+  /// worker. A `backlinks` process rereads the whole corpus instead.
+  func nodeContext(
+    file: String, line: Int, id: String? = nil, corpusRoot: URL, timeout: TimeInterval = 60
+  ) async throws -> NodeContextPayload {
+    try await Org2SearchServicePool.shared.nodeContext(
+      NodeContextServiceRequest(file: file, line: line, id: id),
+      corpusRoot: corpusRoot,
+      repoRoot: repoRoot,
+      nodePath: runtimeNodePath,
+      timeout: timeout
+    )
+  }
+
+  func nodeConnections(
+    _ node: NodeContextServiceRequest, corpusRoot: URL, timeout: TimeInterval = 60
+  ) async throws -> NodeConnectionsPayload {
+    try await Org2SearchServicePool.shared.connections(
+      node,
       corpusRoot: corpusRoot,
       repoRoot: repoRoot,
       nodePath: runtimeNodePath,

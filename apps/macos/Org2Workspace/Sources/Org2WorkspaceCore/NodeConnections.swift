@@ -83,6 +83,9 @@ struct NodeConnectionsView: View {
   @State private var focusID: String?
   @State private var refreshID = 0
   @State private var query = ""
+  @State private var mentions: [NodeUnlinkedMention]?
+  @State private var mentionsTruncated = false
+  @State private var showsMentions = false
 
   private var selectionKey: String {
     "\(store.corpusRoot?.path ?? "")|\(store.selectedLocation?.file ?? "")|\(store.selectedLocation?.lineForEditor ?? 1)"
@@ -94,53 +97,59 @@ struct NodeConnectionsView: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 14) {
-      HStack {
-        Text("Local graph").font(.headline)
-        Spacer()
+      HStack(spacing: 8) {
+        Text(payload?.neighborhood?.focus.label ?? "Graph").font(.callout.weight(.medium)).lineLimit(1)
+        if let focus = payload?.neighborhood?.focus, focusID != nil {
+          Button { store.select(focus.location) } label: { Label("Open source", systemImage: "doc.text") }
+            .labelStyle(.iconOnly)
+            .help("Open \(focus.label)")
+          Button("Current note") { focusID = nil }
+            .help("Return to the open note")
+        }
+        Spacer(minLength: 8)
+        Picker("Neighborhood depth", selection: $depth) {
+          Text("1 hop").tag(1)
+          Text("2 hops").tag(2)
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .fixedSize()
         Button {
           refreshID += 1
         } label: { Label("Refresh connections", systemImage: "arrow.clockwise") }
           .labelStyle(.iconOnly)
           .disabled(loading || linking)
-          .help("Scan the active corpus again")
+          .help("Load the graph again")
       }
-      Picker("Neighborhood depth", selection: $depth) {
-        Text("1 hop").tag(1)
-        Text("2 hops").tag(2)
-      }.pickerStyle(.segmented)
-      if loading { ProgressView("Loading connections…").font(.caption) }
+      .controlSize(.small)
+      if loading && payload == nil { ProgressView("Loading connections…").font(.caption) }
       if let error {
         Text(error).font(.callout).foregroundStyle(.red).textSelection(.enabled)
       }
       if let graph = payload?.neighborhood {
         graphContent(graph)
       } else if !loading {
-        Text("Open a note or heading with a stable ID to discover its connections. Add a stable ID in the source, then refresh.")
+        Text("Open a note from this corpus to see its graph.")
           .font(.callout).foregroundStyle(.secondary)
       }
     }
-    .padding(16)
+    .padding(.horizontal, WorkspaceDesign.contentInset)
+    .padding(.vertical, 10)
     .task(id: requestKey) { await refresh() }
+    .task(id: "\(requestKey)|\(showsMentions)") { await loadMentions() }
     .onChange(of: selectionKey) { _, _ in focusID = nil; query = "" }
   }
 
   @ViewBuilder private func graphContent(_ graph: NodeConnectionNeighborhood) -> some View {
-    Text(graph.focus.label).font(.title3.weight(.semibold)).textSelection(.enabled)
-    HStack {
-      Button("Open source", systemImage: "doc.text") { store.select(graph.focus.location) }
-      Spacer()
-      if focusID != nil {
-        Button("Current note") { focusID = nil }
-      }
-    }
-    .font(.caption)
-    Text("Click a node to explore it. Drag nodes to arrange the graph. Arrows point to linked targets.")
-      .font(.caption).foregroundStyle(.secondary)
     NodeNeighborhoodDrawing(graph: graph, select: { focusID = $0 })
       .frame(height: 300)
       .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 12))
+      .help("Click a node to explore it. Drag nodes to arrange the graph. Arrows point to linked notes.")
+    if graph.nodes.count == 1 {
+      Text("No linked notes yet.").font(.callout).foregroundStyle(.secondary)
+    }
     if graph.truncated {
-      Text("Showing at most 60 nodes. Explore a neighbor to continue.").font(.caption).foregroundStyle(.secondary)
+      Text("Showing the 60 newest notes. Explore a neighbor to continue.").font(.caption).foregroundStyle(.secondary)
     }
     TextField("Find a visible node", text: $query)
       .textFieldStyle(.roundedBorder)
@@ -161,19 +170,28 @@ struct NodeConnectionsView: View {
       }
     }
     Divider()
-    Text("Unlinked mentions").font(.headline)
-    Text("Exact titles and aliases in other files. Each action links only the occurrence shown.")
-      .font(.caption).foregroundStyle(.secondary)
-    if let payload {
-      if payload.mentions.isEmpty {
-        Text("No unlinked mentions found.").font(.callout).foregroundStyle(.secondary)
+    DisclosureGroup(isExpanded: $showsMentions) {
+      VStack(alignment: .leading, spacing: 10) {
+        Text("Exact titles and aliases in other files. Each action links only the occurrence shown.")
+          .font(.caption).foregroundStyle(.secondary)
+        if let mentions {
+          if mentions.isEmpty {
+            Text("No unlinked mentions found.").font(.callout).foregroundStyle(.secondary)
+          }
+          ForEach(mentions) { mention in
+            mentionRow(mention)
+          }
+          if mentionsTruncated {
+            Text("Showing the newest mentions. Link and refresh to continue.").font(.caption).foregroundStyle(.secondary)
+          }
+        } else {
+          ProgressView("Finding mentions…").font(.caption)
+        }
       }
-      ForEach(payload.mentions) { mention in
-        mentionRow(mention)
-      }
-      if payload.mentionsTruncated {
-        Text("Showing the first 200 mentions. Link and refresh to continue.").font(.caption).foregroundStyle(.secondary)
-      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .padding(.top, 6)
+    } label: {
+      Text("Unlinked mentions").font(.headline)
     }
   }
 
@@ -213,11 +231,13 @@ struct NodeConnectionsView: View {
     loading = true
     error = nil
     defer { if key == requestKey { loading = false } }
-    var args = ["roam", "connections", "--dir", root.path, "--depth", "\(depth)", "--format", "json"]
-    if let focusID { args += ["--id", focusID] }
-    else { args += ["--file", location.file, "--line", "\(location.lineForEditor)"] }
     do {
-      let result: NodeConnectionsPayload = try await store.cli.runJSON(args)
+      let result: NodeConnectionsPayload
+      if store.cli.hasSearchService {
+        result = try await store.cli.nodeConnections(serviceRequest(location), corpusRoot: root)
+      } else {
+        result = try await store.cli.runJSON(commandArguments(root: root, location: location))
+      }
       guard !Task.isCancelled, key == requestKey else { return }
       payload = result
     } catch {
@@ -225,6 +245,48 @@ struct NodeConnectionsView: View {
       self.error = error.localizedDescription
       payload = nil
     }
+  }
+
+  /// Finding linkable mentions parses the files that name this note, so it
+  /// runs only while the section is open.
+  @MainActor private func loadMentions() async {
+    mentions = nil
+    mentionsTruncated = false
+    guard showsMentions, let root = store.corpusRoot, let location = store.selectedLocation else { return }
+    let key = requestKey
+    do {
+      let result: NodeConnectionsPayload
+      if store.cli.hasSearchService {
+        var request = serviceRequest(location)
+        request.mentions = true
+        result = try await store.cli.nodeConnections(request, corpusRoot: root)
+      } else {
+        result = try await store.cli.runJSON(commandArguments(root: root, location: location))
+      }
+      guard !Task.isCancelled, key == requestKey else { return }
+      mentions = result.mentions
+      mentionsTruncated = result.mentionsTruncated
+    } catch {
+      guard !Task.isCancelled, key == requestKey else { return }
+      mentions = []
+      self.error = error.localizedDescription
+    }
+  }
+
+  private func serviceRequest(_ location: WorkspaceLocation) -> NodeContextServiceRequest {
+    var request = NodeContextServiceRequest(depth: depth)
+    if let focusID { request.id = focusID }
+    else {
+      request.file = location.file
+      request.line = location.lineForEditor
+    }
+    return request
+  }
+
+  private func commandArguments(root: URL, location: WorkspaceLocation) -> [String] {
+    let arguments = ["roam", "connections", "--dir", root.path, "--depth", "\(depth)", "--format", "json"]
+    if let focusID { return arguments + ["--id", focusID] }
+    return arguments + ["--file", location.file, "--line", "\(location.lineForEditor)"]
   }
 
   private func link(_ mention: NodeUnlinkedMention, target: String) {
@@ -247,10 +309,13 @@ struct NodeNeighborhoodDrawing: View {
   let graph: NodeConnectionNeighborhood
   let select: (String) -> Void
   @State private var moved: [String: CGPoint] = [:]
+  private static let outerRingCount = 10
 
   var body: some View {
     GeometryReader { geometry in
       let points = positions(size: geometry.size)
+      // Nodes arrive nearest and newest first; label as many as fit.
+      let labeled = Set(graph.nodes.prefix(Self.outerRingCount + 1).map(\.id))
       ZStack {
         Canvas { context, _ in
           for edge in graph.edges {
@@ -271,9 +336,13 @@ struct NodeNeighborhoodDrawing: View {
               VStack(spacing: 3) {
                 Circle().fill(node.id == graph.focus.id ? Color.accentColor : Color.secondary)
                   .frame(width: node.id == graph.focus.id ? 20 : 13, height: node.id == graph.focus.id ? 20 : 13)
-                Text(node.label).font(.caption2).lineLimit(2).multilineTextAlignment(.center)
-                  .padding(2).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 3))
-              }.frame(width: 86)
+                if labeled.contains(node.id) {
+                  Text(node.label).font(.caption2).lineLimit(2).multilineTextAlignment(.center)
+                    .padding(2).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 3))
+                }
+              }
+              .frame(width: labeled.contains(node.id) ? 86 : 18)
+              .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .help("Explore \(node.label)")
@@ -298,12 +367,17 @@ struct NodeNeighborhoodDrawing: View {
     if positions[graph.focus.id] == nil { positions[graph.focus.id] = CGPoint(x: centerX, y: centerY) }
     let radiusX: CGFloat = max(20, centerX - 48)
     let radiusY: CGFloat = centerY - 35
-    let count = Double(max(neighbors.count, 1))
-    for (index, node) in neighbors.enumerated() where positions[node.id] == nil {
-      let angle: Double = Double(index) / count * Double.pi * 2 - Double.pi / 2
-      let x: CGFloat = centerX + CGFloat(cos(angle)) * radiusX
-      let y: CGFloat = centerY + CGFloat(sin(angle)) * radiusY
-      positions[node.id] = CGPoint(x: x, y: y)
+    // The first nodes ring the edge with labels; the rest are dots inside.
+    let rings = [Array(neighbors.prefix(Self.outerRingCount)), Array(neighbors.dropFirst(Self.outerRingCount))]
+    for (ring, nodes) in rings.enumerated() {
+      let scale: CGFloat = ring == 0 ? 1 : 0.55
+      let count = Double(max(nodes.count, 1))
+      for (index, node) in nodes.enumerated() where positions[node.id] == nil {
+        let angle: Double = Double(index) / count * Double.pi * 2 - Double.pi / 2
+        let x: CGFloat = centerX + CGFloat(cos(angle)) * radiusX * scale
+        let y: CGFloat = centerY + CGFloat(sin(angle)) * radiusY * scale
+        positions[node.id] = CGPoint(x: x, y: y)
+      }
     }
     return positions
   }

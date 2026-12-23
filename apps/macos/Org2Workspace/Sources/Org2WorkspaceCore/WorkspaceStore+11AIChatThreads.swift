@@ -2310,25 +2310,44 @@ extension WorkspaceStore {
     guard let firstUserMessage = messages.first(where: { $0.role == .user }) else {
       return fallback
     }
-    let title = heuristicAIChatThreadTitle(from: firstUserMessage.content)
+    let title = AIChatHeuristicTitle.title(from: firstUserMessage.content)
     return title.isEmpty ? fallback : title
+  }
+
+  /// Whether Celorga chose this chat's title, so a better one may replace it.
+  /// A title the person or an agent gave is never replaced.
+  nonisolated static func hasAutomaticAIChatThreadTitle(_ thread: AIChatThread) -> Bool {
+    let title = normalizedAIChatThreadTitle(thread.title)
+    // A new shared room starts as "Shared AI Room"; like "New Chat", that
+    // placeholder gives way to a title drawn from the first message.
+    if title == "New Chat" || (thread.isSharedRoom && title == aiChatSharedRoomPlaceholderTitle) { return true }
+    guard let first = thread.messages.first(where: { $0.role == .user }) else { return false }
+    return title == normalizedAIChatThreadTitle(AIChatHeuristicTitle.title(from: first.content))
+      || title == normalizedAIChatThreadTitle(legacyHeuristicAIChatThreadTitle(from: first.content))
+  }
+
+  /// Applies the title an agent gave in its reply, if the chat still has an
+  /// automatic one.
+  func applyAgentAIChatThreadTitle(_ rawTitle: String, to threadID: UUID, transcriptURL: URL) {
+    guard let thread = aiChatThread(threadID, transcriptURL: transcriptURL),
+          Self.hasAutomaticAIChatThreadTitle(thread)
+    else { return }
+    let title = Self.normalizedAIChatThreadTitle(rawTitle)
+    guard title != "New Chat", title != thread.title else { return }
+    replaceAIChatThread(
+      thread.replacingAIChatMetadata(title: title),
+      transcriptURL: transcriptURL,
+      shouldPersist: true,
+      recordsMessageMutation: false
+    )
   }
 
   nonisolated private static func updatedAIChatThreadTitle(
     current: AIChatThread,
     messages: [AIChatMessage]
   ) -> String {
-    let heuristicTitle = aiChatThreadTitle(from: messages, fallback: current.title)
-    let currentTitle = normalizedAIChatThreadTitle(current.title)
-    let hasExistingUserMessage = current.messages.contains(where: { $0.role == .user })
-    // A new shared room starts as "Shared AI Room"; like "New Chat", that
-    // placeholder gives way to a title drawn from the first message.
-    if currentTitle == "New Chat"
-      || (current.isSharedRoom && currentTitle == aiChatSharedRoomPlaceholderTitle)
-      || (hasExistingUserMessage && currentTitle == aiChatThreadTitle(from: current.messages, fallback: currentTitle)) {
-      return heuristicTitle
-    }
-    return currentTitle
+    guard hasAutomaticAIChatThreadTitle(current) else { return normalizedAIChatThreadTitle(current.title) }
+    return aiChatThreadTitle(from: messages, fallback: current.title)
   }
 
   nonisolated static func normalizedAIChatThreadTitle(_ title: String) -> String {
@@ -2341,7 +2360,9 @@ extension WorkspaceStore {
       : String(clean.prefix(77)).trimmingCharacters(in: .whitespacesAndNewlines) + "..."
   }
 
-  nonisolated private static func heuristicAIChatThreadTitle(from content: String) -> String {
+  /// The title rule used before `AIChatHeuristicTitle`. Kept only to recognize
+  /// chats it named, so they can still receive a better title.
+  nonisolated private static func legacyHeuristicAIChatThreadTitle(from content: String) -> String {
     let normalized = normalizedAIChatTitleSource(content)
     guard !normalized.isEmpty else { return "" }
 

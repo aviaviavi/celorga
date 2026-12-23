@@ -139,7 +139,24 @@ function roamHeadlineTitleWindow(line: string, node: HeadlineNode): RoamLineWind
 }
 
 /** Canonical blocks/drawers and headline metadata are never writable mention text. */
-export function readRoamSourceStructure(content: string, filePath?: string) {
+type RoamSourceStructure = {
+  lines: string[];
+  windows: Array<RoamLineWindow | null>;
+  headlines: Map<number, HeadlineNode>;
+  document: DocumentNode | null;
+};
+
+// Graph and mention scans ask for one file's structure several times in a row.
+let lastStructure: { content: string; filePath?: string; structure: RoamSourceStructure } | null = null;
+
+export function readRoamSourceStructure(content: string, filePath?: string): RoamSourceStructure {
+  if (lastStructure && lastStructure.filePath === filePath && lastStructure.content === content) return lastStructure.structure;
+  const structure = parseRoamSourceStructure(content, filePath);
+  lastStructure = { content, filePath, structure };
+  return structure;
+}
+
+function parseRoamSourceStructure(content: string, filePath?: string): RoamSourceStructure {
   const lines = content.replace(/\r\n/g, "\n").split("\n");
   const windows: Array<RoamLineWindow | null> = lines.map(line => ({ start: 0, end: line.length }));
   const headlines = new Map<number, HeadlineNode>();
@@ -289,8 +306,8 @@ export function buildRoamLinkifyIndex(files: string[]): Map<string, RoamLinkifyC
   return index;
 }
 
-export function extractRoamFileId(content: string): string | null {
-  const { document } = readRoamSourceStructure(content);
+export function extractRoamFileId(content: string, filePath?: string): string | null {
+  const { document } = readRoamSourceStructure(content, filePath);
   if (!document) return null;
   for (const node of document.children) {
     if (node.type === "Headline") break;
@@ -351,7 +368,7 @@ export function findRoamWikiLinksInLine(line: string): string[] {
 
 export function buildRoamGraph(files: string[]): RoamGraphData {
   const nodesById = new Map<string, { id: string; label: string; labels: string[]; file: string; line: number; lineEnd: number }>();
-  const titleIndex = buildRoamTitleIndex(files);
+  const titleIndex = new Map<string, Set<string>>();
 
   for (const filePath of files) {
     let content: string;
@@ -362,6 +379,13 @@ export function buildRoamGraph(files: string[]): RoamGraphData {
     }
 
     for (const node of collectRoamNodesForIndex(content, filePath)) {
+      for (const labelRaw of node.labels) {
+        const label = normalizeRoamLinkLabel(labelRaw);
+        if (!label) continue;
+        const ids = titleIndex.get(label);
+        if (ids) ids.add(node.id);
+        else titleIndex.set(label, new Set([node.id]));
+      }
       if (nodesById.has(node.id)) continue;
       nodesById.set(node.id, {
         id: node.id,
@@ -392,7 +416,7 @@ export function buildRoamGraph(files: string[]): RoamGraphData {
 
     const { lines, windows, headlines } = readRoamSourceStructure(content, filePath);
     const fileNodes = collectRoamNodesForIndex(content, filePath);
-    const fileId = extractRoamFileId(content);
+    const fileId = extractRoamFileId(content, filePath);
     let currentHeadlineId: string | null = null;
 
     for (let i = 0; i < lines.length; i += 1) {

@@ -22,6 +22,16 @@ import {
   type Org2SearchResultPayload,
   warmBestSearchRanking,
 } from "./searchIndex.js";
+import {
+  linkableMentions,
+  nodeContext,
+  nodeNeighborhood,
+  warmNodeContext,
+  type NodeContextPayload,
+  type NodeContextRequest,
+  type NodeNeighborhood,
+} from "./nodeContext.js";
+import type { RoamMention } from "./roamConnections.js";
 
 export type SearchServiceRequest = {
   id: string;
@@ -51,6 +61,20 @@ export type SearchServiceRequest = {
    * `celorga index` after every change.
    */
   refresh?: boolean;
+  /** With no query: what this note links to, is linked from, and is about. */
+  nodeContext?: NodeContextRequest;
+  /** With no query: the local graph around a note, or its linkable mentions. */
+  connections?: NodeContextRequest & { depth?: number; mentions?: boolean };
+};
+
+/** The `org2:connections:v1` shape of `celorga roam connections`. */
+export type SearchServiceConnections = {
+  $schema: "org2:connections:v1";
+  root: string;
+  scannedFiles: number;
+  neighborhood: NodeNeighborhood | null;
+  mentions: RoamMention[];
+  mentionsTruncated: boolean;
 };
 
 export type SearchServiceIndexSummary = {
@@ -69,6 +93,8 @@ export type SearchServiceResponse = {
   warmed?: boolean;
   /** For a `refresh` request: the active corpus's index after the refresh. */
   indexed?: SearchServiceIndexSummary;
+  nodeContext?: NodeContextPayload;
+  connections?: SearchServiceConnections;
   error?: string;
 };
 
@@ -342,6 +368,7 @@ function warmIndex(index: Org2SearchIndex): void {
     cachedLineStarts(file, cachedLowerText(file));
     warmBestSearchRanking(file);
   }
+  warmNodeContext(index);
 }
 
 export function resetSearchServiceCache(): void {
@@ -413,6 +440,25 @@ function answerSearchServiceRequest(id: string, request: SearchServiceRequest): 
     const activeRoot = path.resolve(rootDir);
     const isMaintained = (root: string) => path.resolve(root) !== activeRoot;
     const query = typeof request.query === "string" ? request.query : undefined;
+
+    if (query === undefined && (request.nodeContext || request.connections)) {
+      const loaded = cachedCompatibleSearchIndex({ rootDir, recursive, includeArchives })
+        ?? maintainedSearchIndex({ rootDir, recursive, includeArchives });
+      if (request.nodeContext) return { id, nodeContext: nodeContext(loaded.index, request.nodeContext, cachedLowerText) };
+      const wanted = request.connections!;
+      const found = wanted.mentions ? linkableMentions(loaded.index, wanted, cachedLowerText) : { mentions: [], truncated: false };
+      return {
+        id,
+        connections: {
+          $schema: "org2:connections:v1",
+          root: activeRoot,
+          scannedFiles: loaded.index.files.length,
+          neighborhood: wanted.mentions ? null : nodeNeighborhood(loaded.index, wanted),
+          mentions: found.mentions,
+          mentionsTruncated: found.truncated,
+        },
+      };
+    }
 
     if (query === undefined && request.refresh === true) {
       const refreshed = maintainedSearchIndex({ rootDir, recursive, includeArchives }, true);

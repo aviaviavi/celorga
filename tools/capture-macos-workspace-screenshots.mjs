@@ -108,7 +108,7 @@ const scenarios = [
   {
     mode: "meetings",
     target: "beta review",
-    contextTab: "references",
+    contextTab: "overview",
     width: 1900,
     height: 1500,
     scale: 2,

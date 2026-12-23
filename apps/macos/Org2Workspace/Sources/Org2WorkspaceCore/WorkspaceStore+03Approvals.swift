@@ -1744,6 +1744,33 @@ extension WorkspaceStore {
     }
   }
 
+  /// Chats about a note: those opened on it, then those that discuss its name.
+  /// Automation runs are left out; they repeat and rarely answer "where did
+  /// we talk about this".
+  func nodeContextChatSearchTask(file: String, name: String?, limit: Int = 6) -> Task<[AIChatSearchResult], Never> {
+    let metadata = aiChatThreads.filter { !Self.isAutomationAIChatThreadTitle($0.title) }
+    let transcriptURL = aiChatTranscriptURL
+    return Task.detached(priority: .userInitiated) {
+      let attached = metadata
+        .filter { $0.resource?.file == file }
+        .sorted { $0.updatedAt > $1.updatedAt }
+        .map {
+          AIChatSearchResult(
+            threadID: $0.id, messageID: nil, matchKind: .threadTitle, title: $0.title,
+            snippet: "", messageCount: $0.messageCount, updatedAt: $0.updatedAt
+          )
+        }
+      var results = Array(attached.prefix(limit))
+      if let name, results.count < limit {
+        let documents = Self.aiChatSearchDocuments(metadata: metadata, transcriptURL: transcriptURL)
+        let known = Set(results.map(\.threadID))
+        results += Self.searchAIChatDocuments(documents, query: name, limit: limit + known.count)
+          .filter { !known.contains($0.threadID) }
+      }
+      return Array(results.prefix(limit))
+    }
+  }
+
   /// Loads chat text into the search cache ahead of the first query, so
   /// opening search does not pay for decoding every transcript on Return.
   public func warmAIChatSearchIndex() {

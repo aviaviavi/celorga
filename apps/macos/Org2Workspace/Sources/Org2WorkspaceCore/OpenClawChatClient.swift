@@ -962,12 +962,15 @@ public struct AIChatThreadContinuation: Sendable {
   public let title: String
   public let messages: [Message]
   public let org2References: [String]
+  /// The chat still has an automatic title, so ask the agent for a better one.
+  public let requestsTitle: Bool
 
-  public init(id: UUID, title: String, messages: [Message], org2References: [String]) {
+  public init(id: UUID, title: String, messages: [Message], org2References: [String], requestsTitle: Bool = false) {
     self.id = id
     self.title = title
     self.messages = messages
     self.org2References = org2References
+    self.requestsTitle = requestsTitle
   }
 
   fileprivate func promptSection() -> String {
@@ -984,6 +987,11 @@ public struct AIChatThreadContinuation: Sendable {
     lines.append("ORG2_AI_CHAT_THREAD_ID: \(id.uuidString.lowercased())")
     lines.append("Give this ID, the corpus root, an author, and a source or run ref to a cron task or subagent that reports here after the turn ends. It posts with =celorga_thread_post= or =celorga thread post ORG2_AI_CHAT_THREAD_ID --message TEXT --author NAME --agent-ref AGENT_REF --source REF --idempotency-key KEY --apply= only after the reported state is durable. Do not post a duplicate background message for foreground replies.")
     lines.append("For long commands, =celorga job start --thread ORG2_AI_CHAT_THREAD_ID --dir CORPUS_ROOT --label TEXT --apply -- COMMAND= outlives the turn and reports here.")
+
+    if requestsTitle {
+      lines.append("")
+      lines.append(AIChatAgentTitle.instruction)
+    }
 
     if !org2References.isEmpty {
       lines.append("")

@@ -6725,7 +6725,7 @@ enum AIChatProgressPresentation {
       raw,
       maximumCharacterCount: maximumLiveNormalizationInputCharacterCount
     )
-    let readable = normalizedReadableText(bounded.text)
+    let readable = normalizedReadableText(AIChatAgentTitle.hidingLine(in: bounded.text))
     guard !readable.isEmpty else { return nil }
 
     let paragraphs = readable.components(separatedBy: "\n\n")
