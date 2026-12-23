@@ -2627,6 +2627,7 @@ struct AIChatView: View {
     }
     return AIChatTranscriptDocument(
       liveState: store.aiChatLiveState,
+      threadID: store.selectedAIChatThreadID,
       items: window.visibleItems,
       compact: presentation.isCompact,
       earlierTitle: earlierTitle,

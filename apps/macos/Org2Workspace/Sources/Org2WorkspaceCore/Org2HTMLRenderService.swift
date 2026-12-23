@@ -25,6 +25,65 @@ private final class Org2HTMLRenderProcessReference: @unchecked Sendable {
   }
 }
 
+/// Scheduling class for one render. The renderer is one warm process per
+/// runtime, so what the user is looking at must not wait behind background
+/// previews, cache warming, or historical messages.
+public enum Org2HTMLRenderPriority: Int, Comparable, Sendable {
+  /// Cache warming and process prewarm.
+  case idle = 0
+  /// Publication, reasoning traces, and other speculative output.
+  case background = 1
+  /// Visible historical chat messages.
+  case normal = 2
+  /// Navigation targets, editor previews, and explicit exports.
+  case high = 3
+  /// The visible document and the live reply in the current conversation.
+  case immediate = 4
+
+  public static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
+
+  /// Maps the caller's task priority when no explicit class is given.
+  public static func inferred(from taskPriority: TaskPriority) -> Self {
+    if taskPriority >= .userInitiated { return .high }
+    if taskPriority >= .medium { return .normal }
+    if taskPriority >= .utility { return .background }
+    return .idle
+  }
+}
+
+/// Highest priority first, first-in first-out within one priority.
+struct Org2HTMLRenderQueue<Element> {
+  private struct Item {
+    let sequence: UInt64
+    let priority: Org2HTMLRenderPriority
+    let element: Element
+  }
+
+  private var items: [Item] = []
+  private var nextSequence: UInt64 = 0
+
+  var count: Int { items.count }
+  var isEmpty: Bool { items.isEmpty }
+
+  mutating func push(_ element: Element, priority: Org2HTMLRenderPriority) {
+    items.append(Item(sequence: nextSequence, priority: priority, element: element))
+    nextSequence &+= 1
+  }
+
+  mutating func popNext() -> Element? {
+    guard var best = items.indices.first else { return nil }
+    for index in items.indices.dropFirst() {
+      let candidate = items[index]
+      let current = items[best]
+      if candidate.priority > current.priority
+        || (candidate.priority == current.priority && candidate.sequence < current.sequence) {
+        best = index
+      }
+    }
+    return items.remove(at: best).element
+  }
+}
+
 actor Org2HTMLRenderServicePool {
   static let shared = Org2HTMLRenderServicePool()
 
@@ -44,7 +103,8 @@ actor Org2HTMLRenderServicePool {
     resolveEmbeds: Bool,
     repoRoot: URL,
     nodePath: String?,
-    timeout: TimeInterval
+    timeout: TimeInterval,
+    priority: Org2HTMLRenderPriority
   ) async throws -> String {
     let resolvedNodePath = nodePath ?? "node"
     let key = Key(
@@ -72,7 +132,8 @@ actor Org2HTMLRenderServicePool {
         corpusRoot: corpusRootPath,
         referenceEmbeds: !resolveEmbeds
       ),
-      timeout: timeout
+      timeout: timeout,
+      priority: priority
     )
   }
 }
@@ -128,6 +189,13 @@ private final class Org2HTMLRenderServiceWorker: @unchecked Sendable {
   private var outputHandle: FileHandle?
   private var outputBuffer = Data()
   private var activeRequestID: String?
+  private struct PendingRender {
+    let request: Org2HTMLRenderServiceRequest
+    let timeout: TimeInterval
+    let operation: Org2HTMLRenderOperation
+  }
+  private let pendingLock = NSLock()
+  private var pending = Org2HTMLRenderQueue<PendingRender>()
 
   init(repoRoot: URL, nodePath: String) {
     self.repoRoot = repoRoot.standardizedFileURL
@@ -136,14 +204,23 @@ private final class Org2HTMLRenderServiceWorker: @unchecked Sendable {
 
   func render(
     _ request: Org2HTMLRenderServiceRequest,
-    timeout: TimeInterval
+    timeout: TimeInterval,
+    priority: Org2HTMLRenderPriority
   ) async throws -> String {
     let operation = Org2HTMLRenderOperation()
     return try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation { continuation in
         operation.install(continuation)
+        pendingLock.lock()
+        pending.push(
+          PendingRender(request: request, timeout: timeout, operation: operation),
+          priority: priority
+        )
+        pendingLock.unlock()
+        // One drain per request; each drain runs the most urgent request
+        // still waiting, not necessarily the one that scheduled it.
         queue.async { [weak self] in
-          self?.execute(request, timeout: timeout, operation: operation)
+          self?.executeNext()
         }
       }
     } onCancel: { [weak self] in
@@ -160,6 +237,20 @@ private final class Org2HTMLRenderServiceWorker: @unchecked Sendable {
     // parser process. Truly stuck or large abandoned work is still killed.
     DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.1) { [weak self] in
       self?.terminate(requestID: requestID)
+    }
+  }
+
+  private func executeNext() {
+    while true {
+      pendingLock.lock()
+      let next = pending.popNext()
+      pendingLock.unlock()
+      guard let next else { return }
+      // Requests cancelled while waiting (the user navigated away) are dropped
+      // without touching the renderer process.
+      guard !next.operation.isFinished else { continue }
+      execute(next.request, timeout: next.timeout, operation: next.operation)
+      return
     }
   }
 

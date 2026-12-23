@@ -407,7 +407,8 @@ extension WorkspaceStore {
                   sourcePath: source.file,
                   sourceLineOffset: sourceLineOffset,
                   stylesheetPath: stylesheetPath,
-                  corpusRootPath: corpusRootPath
+                  corpusRootPath: corpusRootPath,
+                  priority: .immediate
                 )
               }
               return .html(.success(html))

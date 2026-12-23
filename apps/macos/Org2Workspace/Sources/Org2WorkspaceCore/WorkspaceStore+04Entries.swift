@@ -2590,7 +2590,8 @@ extension WorkspaceStore {
           sourcePath: source.file,
           sourceLineOffset: max(0, source.startLine - 1),
           stylesheetPath: self.appHTMLStylesheetPath,
-          corpusRootPath: self.corpusRoot?.path
+          corpusRootPath: self.corpusRoot?.path,
+          priority: .high
         )
         guard !Task.isCancelled,
               generation == self.sourceEditorPreviewGeneration,

@@ -188,6 +188,50 @@ final class MainActorHotPathTests: XCTestCase {
     XCTAssertEqual(notifications, 1)
   }
 
+  func testBackgroundThreadStreamingDoesNotInvalidateForegroundObserver() {
+    let live = AIChatLiveState()
+    let foreground = UUID()
+    let background = UUID()
+    var foregroundNotifications = 0
+    var backgroundNotifications = 0
+    let foregroundSink = live.observer(for: foreground).objectWillChange
+      .sink { foregroundNotifications += 1 }
+    let backgroundSink = live.observer(for: background).objectWillChange
+      .sink { backgroundNotifications += 1 }
+    defer {
+      foregroundSink.cancel()
+      backgroundSink.cancel()
+    }
+    XCTAssertTrue(live.observer(for: foreground) === live.observer(for: foreground))
+
+    for _ in 0..<20 {
+      live.appendStreamingDelta("token ", for: background)
+      live.appendReasoningDelta("thinking ", for: background)
+      live.noteEvent(for: background, coalesced: true)
+      live.flushPendingStreamUpdates()
+    }
+    live.gatewayStateByThreadID[background] = .connected
+    live.gatewayDetailByThreadID[background] = "Streaming"
+    live.activeRunIDByThreadID[background] = "run-1"
+    live.runActivitiesByThreadID[background] = []
+    live.replaceStreamingReply("final", for: background, coalesced: false)
+    live.removeStreamingReply(for: background)
+    live.removeReasoning(for: background)
+
+    XCTAssertEqual(foregroundNotifications, 0, "Background tokens must not refresh the visible transcript")
+    XCTAssertGreaterThan(backgroundNotifications, 20)
+    XCTAssertNil(live.threadNotificationCountForTesting[foreground])
+
+    let beforeNoOp = backgroundNotifications
+    live.gatewayStateByThreadID[background] = .connected
+    XCTAssertEqual(backgroundNotifications, beforeNoOp, "Unchanged values publish nothing")
+
+    live.appendStreamingDelta("visible", for: foreground)
+    live.flushPendingStreamUpdates()
+    XCTAssertEqual(foregroundNotifications, 1)
+    XCTAssertEqual(live.presentationSnapshot(for: foreground).streamingReply, "visible")
+  }
+
   // MARK: - Thread lookup
 
   func testThreadLookupFollowsThreadListChanges() throws {

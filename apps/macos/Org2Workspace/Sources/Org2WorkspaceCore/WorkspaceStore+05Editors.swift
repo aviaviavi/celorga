@@ -1046,7 +1046,8 @@ extension WorkspaceStore {
       sourceLineOffset: 0,
       stylesheetPath: appHTMLStylesheetPath,
       corpusRootPath: corpusRoot?.path,
-      resolveEmbeds: false
+      resolveEmbeds: false,
+      priority: .high
     )
   }
 

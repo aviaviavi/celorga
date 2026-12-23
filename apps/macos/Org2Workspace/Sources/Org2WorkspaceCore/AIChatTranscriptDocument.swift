@@ -107,7 +107,10 @@ struct AIChatTranscriptDocument: View {
   @Environment(\.openWorkspaceWebLink) private var openWebLink
   @Environment(\.openOrgFileReferenceInNewTab) private var openFileReferenceInNewTab
   @Environment(\.orgRoamLinkResolver) private var linkResolver
-  @ObservedObject private var liveState: AIChatLiveState
+  private let liveState: AIChatLiveState
+  /// Only the displayed conversation's live turn invalidates the transcript;
+  /// background agents streaming into other conversations do not.
+  @ObservedObject private var liveObserver: AIChatThreadLiveObserver
   @State private var rendered: [UUID: AIChatTranscriptRenderedBody] = [:]
   @State private var renderedReasoning: [UUID: AIChatTranscriptRenderedReasoning] = [:]
   @State private var preparedLive: PreparedLive?
@@ -128,6 +131,7 @@ struct AIChatTranscriptDocument: View {
 
   init(
     liveState: AIChatLiveState,
+    threadID: UUID?,
     items: [AIChatRoomTranscriptItem],
     compact: Bool,
     earlierTitle: String?,
@@ -137,7 +141,8 @@ struct AIChatTranscriptDocument: View {
     onEarlier: @escaping () -> Void,
     onPosition: @escaping (Double) -> Void
   ) {
-    _liveState = ObservedObject(wrappedValue: liveState)
+    self.liveState = liveState
+    _liveObserver = ObservedObject(wrappedValue: liveState.observer(for: threadID))
     self.items = items
     self.compact = compact
     self.earlierTitle = earlierTitle
@@ -395,7 +400,11 @@ struct AIChatTranscriptDocument: View {
             return (presentation.userText, presentation.contexts.map(AIChatTranscriptHTML.Context.init))
           }.value
           let html = input.formatted
-            ? try await AIChatDocumentRenderCache.shared.render(prepared.0, sourcePath: sourcePath)
+            ? try await AIChatDocumentRenderCache.shared.render(
+              prepared.0,
+              sourcePath: sourcePath,
+              priority: .normal
+            )
             : AIChatDocumentHTML.plain(prepared.0)
           try Task.checkCancellation()
           let renderedBody = AIChatTranscriptRenderedBody(
@@ -429,7 +438,8 @@ struct AIChatTranscriptDocument: View {
           }.value
           let html = try await AIChatDocumentRenderCache.shared.render(
             normalized,
-            sourcePath: sourcePath
+            sourcePath: sourcePath,
+            priority: .background
           )
           try Task.checkCancellation()
           nextRendered[input.id] = AIChatTranscriptRenderedReasoning(
@@ -542,7 +552,8 @@ struct AIChatTranscriptDocument: View {
       }.value
       return try await AIChatDocumentRenderCache.shared.render(
         normalized,
-        sourcePath: sourcePath
+        sourcePath: sourcePath,
+        priority: .immediate
       )
     } catch {
       return nil

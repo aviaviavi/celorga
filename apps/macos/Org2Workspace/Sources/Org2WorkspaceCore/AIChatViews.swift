@@ -5650,13 +5650,34 @@ enum AIChatComposerSelection {
 /// Observes only the high-frequency live-turn model, so token streaming does
 /// not rebuild the transcript, composer, sidebar, or unrelated workspace UI.
 struct AIChatLiveTypingIndicatorView: View {
-  @ObservedObject var liveState: AIChatLiveState
+  let liveState: AIChatLiveState
+  /// Observes only this conversation, so other agents' streams stay invisible.
+  @ObservedObject private var liveObserver: AIChatThreadLiveObserver
   let threadID: UUID?
   let startedAt: Date?
   let runtime: AIChatRuntime
   let destinationTitle: String?
   let compact: Bool
   let onStop: () -> Void
+
+  init(
+    liveState: AIChatLiveState,
+    threadID: UUID?,
+    startedAt: Date?,
+    runtime: AIChatRuntime,
+    destinationTitle: String?,
+    compact: Bool,
+    onStop: @escaping () -> Void
+  ) {
+    self.liveState = liveState
+    _liveObserver = ObservedObject(wrappedValue: liveState.observer(for: threadID))
+    self.threadID = threadID
+    self.startedAt = startedAt
+    self.runtime = runtime
+    self.destinationTitle = destinationTitle
+    self.compact = compact
+    self.onStop = onStop
+  }
 
   var body: some View {
     let presentationSnapshot = threadID.map(liveState.presentationSnapshot(for:)) ?? .empty

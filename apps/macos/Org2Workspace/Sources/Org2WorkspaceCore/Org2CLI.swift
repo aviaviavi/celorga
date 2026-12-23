@@ -199,7 +199,8 @@ public struct Org2CLI: Sendable {
     stylesheetPath: String? = nil,
     corpusRootPath: String? = nil,
     resolveEmbeds: Bool = true,
-    timeout: TimeInterval = 8
+    timeout: TimeInterval = 8,
+    priority: Org2HTMLRenderPriority? = nil
   ) async throws -> String {
     let servicePath = repoRoot.appendingPathComponent("dist/render-html-service.js")
     if FileManager.default.fileExists(atPath: servicePath.path) {
@@ -214,7 +215,8 @@ public struct Org2CLI: Sendable {
           resolveEmbeds: resolveEmbeds,
           repoRoot: repoRoot,
           nodePath: runtimeNodePath,
-          timeout: timeout
+          timeout: timeout,
+          priority: priority ?? .inferred(from: Task.currentPriority)
         )
         let byteCounts = await Task.detached(priority: .utility) {
           (text.utf8.count, html.utf8.count)
@@ -295,7 +297,8 @@ public struct Org2CLI: Sendable {
       resolveEmbeds: false,
       repoRoot: repoRoot,
       nodePath: runtimeNodePath,
-      timeout: 8
+      timeout: 8,
+      priority: .idle
     )
   }
 

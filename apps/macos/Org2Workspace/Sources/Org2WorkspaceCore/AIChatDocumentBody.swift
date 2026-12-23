@@ -66,21 +66,23 @@ actor AIChatDocumentRenderCache {
   private var cache: [Key: String] = [:]
   private var order: [Key] = []
   private var pending: [Key: Task<String, Error>] = [:]
-  private var tail: Task<String, Error>?
 
-  func render(_ text: String, sourcePath: String) async throws -> String {
+  /// The shared renderer orders requests by `priority`, so the live reply and
+  /// visible messages are not queued behind reasoning traces or older work.
+  func render(
+    _ text: String,
+    sourcePath: String,
+    priority: Org2HTMLRenderPriority = .normal
+  ) async throws -> String {
     let key = Key(text: text, sourcePath: sourcePath)
     if let cached = cache[key] { return cached }
     if let task = pending[key] { return try await task.value }
-    let previous = tail
     let task = Task {
-      _ = try? await previous?.value
       try Task.checkCancellation()
       let cli = Org2CLI(repoRoot: try Org2CLI.defaultRepoRoot())
-      return try await cli.renderAppHTML(text, sourcePath: sourcePath)
+      return try await cli.renderAppHTML(text, sourcePath: sourcePath, priority: priority)
     }
     pending[key] = task
-    tail = task
     do {
       let html = try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
       pending[key] = nil

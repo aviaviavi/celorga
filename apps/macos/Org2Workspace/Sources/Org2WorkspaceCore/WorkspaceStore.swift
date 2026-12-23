@@ -430,6 +430,18 @@ private struct AIChatChunkedLiveText {
   }
 }
 
+/// Change notifications for one conversation's live turn. Views observe the
+/// conversation they display, so a background agent's streaming tokens never
+/// invalidate the foreground transcript.
+@MainActor
+final class AIChatThreadLiveObserver: ObservableObject {
+  let threadID: UUID?
+
+  init(threadID: UUID?) {
+    self.threadID = threadID
+  }
+}
+
 @MainActor
 final class AIChatLiveState: ObservableObject {
   nonisolated static let streamPublishIntervalNanoseconds: UInt64 = 66_000_000
@@ -437,10 +449,22 @@ final class AIChatLiveState: ObservableObject {
   nonisolated static let streamSegmentTargetCharacterCountForTesting =
     AIChatChunkedLiveText.targetSegmentCharacterCount
 
-  @Published var gatewayStateByThreadID: [UUID: OpenClawGatewayConnectionState] = [:]
-  @Published var gatewayDetailByThreadID: [UUID: String] = [:]
-  @Published var activeRunIDByThreadID: [UUID: String] = [:]
-  @Published var runActivitiesByThreadID: [UUID: [AIChatRunActivity]] = [:]
+  var gatewayStateByThreadID: [UUID: OpenClawGatewayConnectionState] = [:] {
+    willSet { notifyChangedThreads(from: gatewayStateByThreadID, to: newValue) }
+  }
+  var gatewayDetailByThreadID: [UUID: String] = [:] {
+    willSet { notifyChangedThreads(from: gatewayDetailByThreadID, to: newValue) }
+  }
+  var activeRunIDByThreadID: [UUID: String] = [:] {
+    willSet { notifyChangedThreads(from: activeRunIDByThreadID, to: newValue) }
+  }
+  var runActivitiesByThreadID: [UUID: [AIChatRunActivity]] = [:] {
+    willSet { notifyChangedThreads(from: runActivitiesByThreadID, to: newValue) }
+  }
+
+  private var observerByThreadID: [UUID: AIChatThreadLiveObserver] = [:]
+  private let detachedObserver = AIChatThreadLiveObserver(threadID: nil)
+  private(set) var threadNotificationCountForTesting: [UUID: Int] = [:]
 
   private var lastEventAtByThreadID: [UUID: Date] = [:]
   private var streamingReplyByThreadID: [UUID: AIChatChunkedLiveText] = [:]
@@ -453,6 +477,16 @@ final class AIChatLiveState: ObservableObject {
 
   private(set) var fullTextMaterializationCountForTesting = 0
   private(set) var maximumPresentationCharactersVisitedPerSnapshotForTesting = 0
+
+  /// The observable for one conversation. A view that displays a single
+  /// conversation observes this instead of the whole live state.
+  func observer(for threadID: UUID?) -> AIChatThreadLiveObserver {
+    guard let threadID else { return detachedObserver }
+    if let observer = observerByThreadID[threadID] { return observer }
+    let observer = AIChatThreadLiveObserver(threadID: threadID)
+    observerByThreadID[threadID] = observer
+    return observer
+  }
 
   func connectionState(for threadID: UUID) -> OpenClawGatewayConnectionState {
     gatewayStateByThreadID[threadID] ?? .disconnected
@@ -500,7 +534,7 @@ final class AIChatLiveState: ObservableObject {
   func replaceStreamingReply(_ reply: String, for threadID: UUID, coalesced: Bool) {
     guard coalesced else {
       pendingStreamingPresentationThreadIDs.remove(threadID)
-      publishStreamMutation {
+      publishStreamMutation(threadIDs: [threadID]) {
         streamingReplyByThreadID[threadID] = AIChatChunkedLiveText(reply)
         refreshPresentationSnapshot(for: threadID)
       }
@@ -521,7 +555,7 @@ final class AIChatLiveState: ObservableObject {
   func replaceReasoning(_ reasoning: String, for threadID: UUID, coalesced: Bool) {
     guard coalesced else {
       pendingReasoningPresentationThreadIDs.remove(threadID)
-      publishStreamMutation {
+      publishStreamMutation(threadIDs: [threadID]) {
         reasoningByThreadID[threadID] = AIChatChunkedLiveText(reasoning)
         refreshPresentationSnapshot(for: threadID)
       }
@@ -535,7 +569,7 @@ final class AIChatLiveState: ObservableObject {
   func removeStreamingReply(for threadID: UUID) {
     pendingStreamingPresentationThreadIDs.remove(threadID)
     guard streamingReplyByThreadID[threadID] != nil else { return }
-    publishStreamMutation {
+    publishStreamMutation(threadIDs: [threadID]) {
       streamingReplyByThreadID.removeValue(forKey: threadID)
       refreshPresentationSnapshot(for: threadID)
     }
@@ -544,7 +578,7 @@ final class AIChatLiveState: ObservableObject {
   func removeReasoning(for threadID: UUID) {
     pendingReasoningPresentationThreadIDs.remove(threadID)
     guard reasoningByThreadID[threadID] != nil else { return }
-    publishStreamMutation {
+    publishStreamMutation(threadIDs: [threadID]) {
       reasoningByThreadID.removeValue(forKey: threadID)
       refreshPresentationSnapshot(for: threadID)
     }
@@ -552,7 +586,7 @@ final class AIChatLiveState: ObservableObject {
 
   func noteEvent(at date: Date = Date(), for threadID: UUID, coalesced: Bool) {
     guard coalesced else {
-      publishStreamMutation {
+      publishStreamMutation(threadIDs: [threadID]) {
         lastEventAtByThreadID[threadID] = date
       }
       return
@@ -566,8 +600,12 @@ final class AIChatLiveState: ObservableObject {
   }
 
   func replaceLastEventDates(_ dates: [UUID: Date]) {
+    let current = currentLastEventDates
     pendingLastEventAtByThreadID = [:]
-    publishStreamMutation {
+    let changed = Self.changedKeys(from: current, to: dates)
+      .union(Self.changedKeys(from: lastEventAtByThreadID, to: dates))
+    guard !changed.isEmpty else { return }
+    publishStreamMutation(threadIDs: changed) {
       lastEventAtByThreadID = dates
     }
   }
@@ -587,7 +625,7 @@ final class AIChatLiveState: ObservableObject {
     pendingLastEventAtByThreadID = [:]
     pendingStreamingPresentationThreadIDs = []
     pendingReasoningPresentationThreadIDs = []
-    publishStreamMutation {
+    publishStreamMutation(threadIDs: Set(eventDates.keys).union(presentationThreadIDs)) {
       for (threadID, date) in eventDates {
         lastEventAtByThreadID[threadID] = date
       }
@@ -620,9 +658,36 @@ final class AIChatLiveState: ObservableObject {
     }
   }
 
-  private func publishStreamMutation(_ mutation: () -> Void) {
-    objectWillChange.send()
+  private func publishStreamMutation(threadIDs: Set<UUID>, _ mutation: () -> Void) {
+    notifyThreads(threadIDs)
     mutation()
+  }
+
+  private func notifyChangedThreads<Value: Equatable>(
+    from old: [UUID: Value],
+    to new: [UUID: Value]
+  ) {
+    let changed = Self.changedKeys(from: old, to: new)
+    guard !changed.isEmpty else { return }
+    notifyThreads(changed)
+  }
+
+  private func notifyThreads(_ threadIDs: Set<UUID>) {
+    objectWillChange.send()
+    for threadID in threadIDs {
+      threadNotificationCountForTesting[threadID, default: 0] += 1
+      observerByThreadID[threadID]?.objectWillChange.send()
+    }
+  }
+
+  private static func changedKeys<Value: Equatable>(
+    from old: [UUID: Value],
+    to new: [UUID: Value]
+  ) -> Set<UUID> {
+    var changed: Set<UUID> = []
+    for (key, value) in new where old[key] != value { changed.insert(key) }
+    for key in old.keys where new[key] == nil { changed.insert(key) }
+    return changed
   }
 
   private func refreshPresentationSnapshot(for threadID: UUID) {
@@ -4474,7 +4539,8 @@ public final class WorkspaceStore {
         text,
         sourcePath: FileManager.default.temporaryDirectory
           .appendingPathComponent("shared-chat-message.org").path,
-        resolveEmbeds: false
+        resolveEmbeds: false,
+        priority: .background
       )
     }
     aiChatPreferredExecutionHostRef = defaults.string(forKey: Self.aiChatPreferredExecutionHostKey)
