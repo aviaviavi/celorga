@@ -1,6 +1,42 @@
 import AppKit
 import Foundation
 
+/// Line numbers in the source editor's gutter. Relative numbering counts
+/// lines from the cursor and shows the cursor line's own number, like Vim's
+/// `:set number relativenumber`.
+public enum SourceEditorLineNumbers: String, CaseIterable, Sendable {
+  case off
+  case absolute
+  case relative
+
+  public var title: String {
+    switch self {
+    case .off: "Off"
+    case .absolute: "Numbers"
+    case .relative: "Relative"
+    }
+  }
+
+  init(_ options: VimLineNumberOptions) {
+    self = options.relativeNumber ? .relative : options.number ? .absolute : .off
+  }
+
+  var vimOptions: VimLineNumberOptions {
+    VimLineNumberOptions(number: self != .off, relativeNumber: self == .relative)
+  }
+
+  /// The number drawn beside `line` when the cursor is on `cursorLine`.
+  static func label(line: Int, cursorLine: Int?, style: Self) -> String? {
+    switch style {
+    case .off: return nil
+    case .absolute: return String(line)
+    case .relative:
+      guard let cursorLine, cursorLine != line else { return String(line) }
+      return String(abs(line - cursorLine))
+    }
+  }
+}
+
 enum OrgSourceEditorGutterAction: Equatable, Sendable {
   case command(line: Int, OrgSourceEditorCommand)
   case backlinks(line: Int)
@@ -169,15 +205,53 @@ final class OrgSourceEditorGutterView: NSRulerView {
     }
   }
   var performAction: ((OrgSourceEditorGutterAction) -> Void)?
+  /// Org heading markers (fold, TODO, priority); off for code and plain files.
+  var showsHeadingMarkers = true {
+    didSet { if oldValue != showsHeadingMarkers { updateThickness() } }
+  }
+  var lineNumbers: SourceEditorLineNumbers = .off {
+    didSet { if oldValue != lineNumbers { updateThickness() } }
+  }
+  /// The 1-based line holding a UTF-16 offset, or nil while the editor's line
+  /// index is still being built.
+  var lineNumberAt: ((Int) -> Int?)?
 
-  private let gutterWidth: CGFloat = 46
+  private var markerWidth: CGFloat { showsHeadingMarkers ? 46 : 4 }
+  private var lineNumberDigits = 3
+  private static let lineNumberFont = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .regular)
   private var visibleMarkers: [(item: OrgSourceEditorGutterItem, y: CGFloat)] = []
   private(set) var lastDrawnItemCount = 0
+  private(set) var lastDrawnLineNumbers: [String] = []
 
   init(scrollView: NSScrollView, textView: NSTextView) {
     super.init(scrollView: scrollView, orientation: .verticalRuler)
     clientView = textView
-    ruleThickness = gutterWidth
+    ruleThickness = markerWidth
+  }
+
+  private var lineNumberWidth: CGFloat {
+    guard lineNumbers != .off else { return 0 }
+    let digit = ("8" as NSString).size(withAttributes: [.font: Self.lineNumberFont]).width
+    return ceil(digit * CGFloat(lineNumberDigits)) + 10
+  }
+
+  private func updateThickness() {
+    let thickness = markerWidth + lineNumberWidth
+    if ruleThickness != thickness { ruleThickness = thickness }
+    needsDisplay = true
+  }
+
+  /// Widens the number column when the document reaches another digit.
+  private func updateLineNumberDigits() {
+    guard lineNumbers != .off,
+          let textView = clientView as? NSTextView,
+          let lastLine = lineNumberAt?(textView.textStorage?.length ?? 0)
+    else { return }
+    let digits = max(3, String(lastLine).count)
+    if digits != lineNumberDigits {
+      lineNumberDigits = digits
+      updateThickness()
+    }
   }
 
   required init(coder: NSCoder) {
@@ -187,6 +261,7 @@ final class OrgSourceEditorGutterView: NSRulerView {
   func invalidateVisibleGeometry() {
     visibleMarkers = []
     lastDrawnItemCount = 0
+    updateLineNumberDigits()
     needsDisplay = true
   }
 
@@ -212,6 +287,7 @@ final class OrgSourceEditorGutterView: NSRulerView {
       forGlyphRange: glyphRange,
       actualGlyphRange: nil
     )
+    drawLineNumbers(in: textView, characterRange: characterRange)
     visibleMarkers = []
     lastDrawnItemCount = 0
     for item in visibleItems(around: characterRange) {
@@ -222,6 +298,57 @@ final class OrgSourceEditorGutterView: NSRulerView {
       visibleMarkers.append((item, y))
       lastDrawnItemCount += 1
       draw(item, at: y)
+    }
+  }
+
+  /// Draws a number beside the first display line of each visible source
+  /// line, right-aligned after the heading markers.
+  private func drawLineNumbers(in textView: NSTextView, characterRange: NSRange) {
+    lastDrawnLineNumbers = []
+    guard lineNumbers != .off,
+          let layoutManager = textView.layoutManager,
+          let lineNumberAt
+    else { return }
+    let text: NSString = textView.textStorage?.mutableString ?? ""
+    let length = text.length
+    let firstLineStart = text.lineRange(for: NSRange(location: min(characterRange.location, length), length: 0)).location
+    guard var line = lineNumberAt(firstLineStart) else { return }
+    let cursorLine = lineNumbers == .relative ? lineNumberAt(min(textView.selectedRange().location, length)) : nil
+    let upper = min(length, NSMaxRange(characterRange))
+    let columnMaxX = markerWidth + lineNumberWidth - 6
+    var lineStart = firstLineStart
+    var lastY = -CGFloat.greatestFiniteMagnitude
+    while true {
+      let y: CGFloat
+      if length == 0 || lineStart >= length {
+        // The empty last line after a trailing newline, or an empty document.
+        let fragment = layoutManager.extraLineFragmentRect
+        guard fragment.height > 0 else { break }
+        y = convert(NSPoint(x: 0, y: textView.textContainerOrigin.y + fragment.midY), from: textView).y
+      } else {
+        let glyph = layoutManager.glyphIndexForCharacter(at: lineStart)
+        let fragment = layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+        y = convert(NSPoint(x: 0, y: textView.textContainerOrigin.y + fragment.midY), from: textView).y
+      }
+      // Folded lines share their heading's position; number the heading only.
+      if y > lastY + 1, y >= bounds.minY - 12, y <= bounds.maxY + 12,
+         let label = SourceEditorLineNumbers.label(line: line, cursorLine: cursorLine, style: lineNumbers) {
+        let isCursorLine = cursorLine == line
+        let attributes: [NSAttributedString.Key: Any] = [
+          .font: Self.lineNumberFont,
+          .foregroundColor: isCursorLine ? NSColor.secondaryLabelColor : NSColor.tertiaryLabelColor
+        ]
+        let size = (label as NSString).size(withAttributes: attributes)
+        (label as NSString).draw(at: NSPoint(x: columnMaxX - size.width, y: y - size.height / 2), withAttributes: attributes)
+        lastDrawnLineNumbers.append(label)
+        lastY = y
+      }
+      guard lineStart < length else { break }
+      let next = NSMaxRange(text.lineRange(for: NSRange(location: lineStart, length: 0)))
+      guard next > lineStart, next <= upper || (next == length && upper == length) else { break }
+      if next == length, text.character(at: length - 1) != 10 { break }
+      lineStart = next
+      line += 1
     }
   }
 

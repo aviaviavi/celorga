@@ -385,7 +385,17 @@ private struct DocumentSettingsView: View {
 
         Toggle("Vim mode", isOn: $store.sourceEditorVimModeEnabled)
 
-        Text("Edits files in the Source, Split, and Prose editors with Vim keybindings: Normal, Insert, Visual (character, line, and block), and Replace modes, operators and text objects, counts, registers, macros, marks, search, and : commands such as :w and :s. Keys follow your keyboard layout. ⌘ shortcuts keep working.")
+        Text("Edits files in the Source, Split, and Prose editors with Vim keybindings: Normal, Insert, Visual (character, line, and block), and Replace modes, operators and text objects, counts, registers, macros, marks, search, : commands such as :w and :s, and gs to jump to any visible character by its label. Keys follow your keyboard layout. ⌘ shortcuts keep working.")
+          .font(.callout)
+          .foregroundStyle(.secondary)
+
+        Picker("Line numbers", selection: $store.sourceEditorLineNumbers) {
+          ForEach(SourceEditorLineNumbers.allCases, id: \.self) { style in
+            Text(style.title).tag(style)
+          }
+        }
+
+        Text("Shows line numbers in the Source and Split editors. Relative counts lines from the cursor, for Vim counts such as 5j. In Vim mode, :set number and :set relativenumber change this setting.")
           .font(.callout)
           .foregroundStyle(.secondary)
       } header: {

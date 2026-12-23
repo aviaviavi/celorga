@@ -704,6 +704,12 @@ extension VimEngine {
   }
 
   func applySetting(_ argument: String) throws {
+    // `:set nonu nornu` applies both before the editor redraws once.
+    let initialLineNumbers = host?.vimLineNumberOptions ?? VimLineNumberOptions(number: false, relativeNumber: false)
+    var lineNumbers = initialLineNumbers
+    defer {
+      if lineNumbers != initialLineNumbers { host?.vimSetLineNumberOptions(lineNumbers) }
+    }
     for option in argument.split(separator: " ") {
       let parts = option.split(separator: "=", maxSplits: 1).map(String.init)
       let name = parts[0]
@@ -721,9 +727,10 @@ extension VimEngine {
         shiftWidth = value
       case "clipboard", "cb":
         clipboardUnnamed = parts.count == 2 && (parts[1].contains("unnamed"))
-      case "hls", "nohls", "hlsearch", "nohlsearch", "nu", "nonu", "number", "nonumber", "rnu", "nornu":
+      case "hls", "nohls", "hlsearch", "nohlsearch":
         setMessage("'\(name)' is managed by the editor")
       default:
+        if Self.applyLineNumberSetting(name, to: &lineNumbers) { continue }
         throw ExError(message: "E518: Unknown option: \(name)")
       }
     }

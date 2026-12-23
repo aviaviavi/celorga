@@ -1504,6 +1504,49 @@ final class OrgEditorInteractionTests: XCTestCase {
     XCTAssertTrue(gutter.bounds.insetBy(dx: 0, dy: -12).contains(NSPoint(x: 8, y: firstMarkerY)))
   }
 
+  func testSourceEditorGutterShowsLineNumbersAndVimSetNumberChangesThem() async throws {
+    let harness = try await makeHarness(initialText: """
+    * Parent
+    Body
+    ** Child
+    Child body
+    """)
+    harness.store.sourceEditorLineNumbers = .absolute
+    harness.store.beginEditingCurrentScope()
+    let textView = try await harness.focusedEditor()
+    let scrollView = try XCTUnwrap(textView.enclosingScrollView)
+    let gutter = try XCTUnwrap(scrollView.verticalRulerView as? OrgSourceEditorGutterView)
+    XCTAssertEqual(gutter.lineNumbers, .absolute)
+    try await waitForCondition {
+      gutter.display()
+      return gutter.lastDrawnLineNumbers.prefix(4) == ["1", "2", "3", "4"]
+    }
+    XCTAssertGreaterThan(gutter.ruleThickness, 46, "The number column widens the gutter")
+
+    // Relative numbers count from the cursor line, which shows its own number.
+    textView.setSelectedRange(NSRange(location: (textView.string as NSString).range(of: "** Child").location, length: 0))
+    harness.store.sourceEditorLineNumbers = .relative
+    try await waitForCondition {
+      gutter.display()
+      return gutter.lastDrawnLineNumbers.prefix(4) == ["2", "1", "3", "1"]
+    }
+
+    // Vim's :set nonu nornu turns the setting off for every editor.
+    let syntaxView = try XCTUnwrap(textView as? OrgSyntaxTextView)
+    harness.store.sourceEditorVimModeEnabled = true
+    try await waitForCondition { syntaxView.isVimModeEnabled }
+    let engine = try XCTUnwrap(syntaxView.vimState?.engine)
+    for key in VimEngine.keys(from: ":set nonu nornu<CR>") {
+      engine.handle(key)
+    }
+    XCTAssertEqual(
+      harness.store.sourceEditorLineNumbers, .off,
+      "mode \(engine.mode), message \(engine.status.message ?? "none")"
+    )
+    try await waitForCondition { gutter.lineNumbers == .off }
+    harness.store.sourceEditorVimModeEnabled = false
+  }
+
   func testSourceEditorReturnContinuesOrgListWhileWriting() async throws {
     let harness = try await makeHarness(initialText: "- [ ] first task")
 

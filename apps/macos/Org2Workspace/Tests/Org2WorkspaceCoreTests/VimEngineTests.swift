@@ -81,6 +81,15 @@ private final class FakeVimHost: VimEditorHost {
     sessionSnapshot = nil
   }
   func vimStateDidChange() {}
+  var shownJumpHints: [VimJumpHint] = []
+  var shownJumpTyped = ""
+  func vimShowJumpHints(_ hints: [VimJumpHint], typed: String) {
+    shownJumpHints = hints
+    shownJumpTyped = typed
+  }
+  var lineNumberOptions = VimLineNumberOptions(number: false, relativeNumber: false)
+  var vimLineNumberOptions: VimLineNumberOptions { lineNumberOptions }
+  func vimSetLineNumberOptions(_ options: VimLineNumberOptions) { lineNumberOptions = options }
   func vimOpenLineBelowPrefix(forLineAt location: Int) -> String? {
     continuesOrgStructure ? OrgSourceTextEditing.openLineBelowPrefix(in: storage, location: location) : nil
   }
@@ -123,6 +132,93 @@ final class VimEngineTests: XCTestCase {
   private var text: String { host.storage as String }
   private var cursor: Int { host.vimSelectedRange.location }
   private var selection: NSRange { host.vimSelectedRange }
+
+  // MARK: Jump (gs)
+
+  func testJumpLabelsArePrefixFree() {
+    XCTAssertEqual(VimEngine.jumpLabels(count: 3), ["a", "s", "d"])
+    XCTAssertEqual(VimEngine.jumpLabels(count: 26).count, 26)
+    for count in [27, 60, 300, 676] {
+      let labels = VimEngine.jumpLabels(count: count)
+      XCTAssertEqual(labels.count, count)
+      XCTAssertEqual(Set(labels).count, count)
+      for label in labels {
+        XCTAssertFalse(labels.contains { $0 != label && $0.hasPrefix(label) }, "\(label) cuts off a longer label")
+      }
+    }
+    XCTAssertEqual(VimEngine.jumpLabels(count: 1_000).count, 676)
+  }
+
+  func testGsLabelsVisibleMatchesNearestFirstAndJumps() {
+    setUp("alpha beta\ngamma alpha\nAlso\nend\n", cursor: 6)
+    type("gsa")
+    // Nearest first, matching "A" too; ties go to the earlier position.
+    XCTAssertEqual(host.shownJumpHints.map(\.location), [4, 9, 0, 12, 15, 17, 21, 23])
+    XCTAssertEqual(host.shownJumpHints.first?.label, "a")
+    XCTAssertEqual(vim.status.message, "Jump: type a label")
+    let target = host.shownJumpHints[3]
+    type(target.label)
+    XCTAssertEqual(cursor, 12)
+    XCTAssertTrue(host.shownJumpHints.isEmpty)
+    XCTAssertEqual(vim.mode, .normal)
+    // The jump is recorded for Ctrl-O.
+    type("<C-o>")
+    XCTAssertEqual(cursor, 6)
+  }
+
+  func testGsJumpsDirectlyToASingleMatchAndCancelsOnEscape() {
+    setUp("one two three\n")
+    type("gsw")
+    XCTAssertEqual(cursor, 5)
+    XCTAssertTrue(host.shownJumpHints.isEmpty)
+    type("gse")
+    XCTAssertFalse(host.shownJumpHints.isEmpty)
+    type("<Esc>")
+    XCTAssertTrue(host.shownJumpHints.isEmpty)
+    XCTAssertEqual(cursor, 5)
+    // The next key is ordinary Vim again.
+    type("l")
+    XCTAssertEqual(cursor, 6)
+    type("gsz")
+    XCTAssertEqual(host.beeps, 1)
+    XCTAssertEqual(vim.status.message, "No visible \"z\"")
+  }
+
+  func testGsOnlyLabelsTheVisibleLines() {
+    setUp("x1\nx2\nx3\nx4\n")
+    host.visibleLines = 1..<3
+    type("gsx")
+    XCTAssertEqual(host.shownJumpHints.map(\.location).sorted(), [3, 6])
+  }
+
+  func testGsExtendsAVisualSelection() {
+    setUp("abc def ghi\n")
+    type("vgsg")
+    XCTAssertEqual(vim.mode, .visual)
+    XCTAssertEqual(selection, NSRange(location: 0, length: 9))
+  }
+
+  func testSetNumberChangesTheEditorsLineNumbers() {
+    setUp("one\n")
+    type(":set nu<CR>")
+    XCTAssertEqual(host.lineNumberOptions, VimLineNumberOptions(number: true, relativeNumber: false))
+    type(":set rnu<CR>")
+    XCTAssertEqual(host.lineNumberOptions, VimLineNumberOptions(number: true, relativeNumber: true))
+    type(":set nonu nornu<CR>")
+    XCTAssertEqual(host.lineNumberOptions, VimLineNumberOptions(number: false, relativeNumber: false))
+    type(":set number!<CR>")
+    XCTAssertEqual(host.lineNumberOptions.number, true)
+    XCTAssertNil(vim.status.message.flatMap { $0.hasPrefix("E518") ? $0 : nil })
+  }
+
+  func testLineNumberLabels() {
+    XCTAssertEqual(SourceEditorLineNumbers.label(line: 7, cursorLine: 3, style: .absolute), "7")
+    XCTAssertEqual(SourceEditorLineNumbers.label(line: 7, cursorLine: 3, style: .relative), "4")
+    XCTAssertEqual(SourceEditorLineNumbers.label(line: 3, cursorLine: 3, style: .relative), "3")
+    XCTAssertNil(SourceEditorLineNumbers.label(line: 3, cursorLine: 3, style: .off))
+    XCTAssertEqual(SourceEditorLineNumbers(VimLineNumberOptions(number: false, relativeNumber: true)), .relative)
+    XCTAssertEqual(SourceEditorLineNumbers.relative.vimOptions, VimLineNumberOptions(number: true, relativeNumber: true))
+  }
 
   // MARK: Motions
 

@@ -106,6 +106,41 @@ final class VimStatusView: NSView {
   }
 }
 
+/// The `gs` jump labels, drawn over each target character like EasyMotion.
+final class VimJumpHintsView: NSView {
+  struct Label: Equatable {
+    var rect: NSRect
+    var text: String
+  }
+
+  var labels: [Label] = [] {
+    didSet { needsDisplay = true }
+  }
+  private static let font = NSFont.monospacedSystemFont(ofSize: 11, weight: .bold)
+
+  override var isFlipped: Bool { true }
+  override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+  override func draw(_ dirtyRect: NSRect) {
+    let attributes: [NSAttributedString.Key: Any] = [.font: Self.font, .foregroundColor: NSColor.white]
+    for label in labels where label.rect.intersects(dirtyRect) {
+      let size = (label.text as NSString).size(withAttributes: attributes)
+      let box = NSRect(
+        x: label.rect.minX,
+        y: label.rect.midY - (size.height + 2) / 2,
+        width: max(label.rect.width, ceil(size.width) + 4),
+        height: ceil(size.height) + 2
+      )
+      NSColor.systemOrange.setFill()
+      NSBezierPath(roundedRect: box, xRadius: 3, yRadius: 3).fill()
+      (label.text as NSString).draw(
+        at: NSPoint(x: box.minX + (box.width - size.width) / 2, y: box.minY + 1),
+        withAttributes: attributes
+      )
+    }
+  }
+}
+
 extension OrgSyntaxTextView {
   var isVimModeEnabled: Bool { vimState != nil }
 
@@ -128,6 +163,7 @@ extension OrgSyntaxTextView {
       vimStateDidChange()
     } else {
       if let state = vimState {
+        state.engine.cancelJump()
         if state.engine.mode == .insert || state.engine.mode == .replace {
           state.engine.reset()
         }
@@ -287,7 +323,7 @@ extension OrgSyntaxTextView {
 
   func vimFocusDidResign() {
     guard let state = vimState else { return }
-    if state.engine.mode == .commandLine || !state.engine.pending.isEmpty {
+    if state.engine.mode == .commandLine || !state.engine.pending.isEmpty || !state.engine.jumpHints.isEmpty {
       state.engine.reset()
     }
   }
@@ -551,6 +587,43 @@ extension OrgSyntaxTextView: VimEditorHost {
     state.pendingStartMarker = false
     state.sessionHasStartMarker = false
     breakUndoCoalescing()
+  }
+
+  func vimShowJumpHints(_ hints: [VimJumpHint], typed: String) {
+    guard !hints.isEmpty, let layoutManager, let textContainer else {
+      vimJumpHintsView?.removeFromSuperview()
+      vimJumpHintsView = nil
+      return
+    }
+    let length = vimText.length
+    var labels: [VimJumpHintsView.Label] = []
+    for hint in hints where hint.location < length {
+      let glyphs = layoutManager.glyphRange(forCharacterRange: NSRange(location: hint.location, length: 1), actualCharacterRange: nil)
+      var rect = layoutManager.boundingRect(forGlyphRange: glyphs, in: textContainer)
+      rect.origin.x += textContainerOrigin.x
+      rect.origin.y += textContainerOrigin.y
+      labels.append(.init(rect: rect, text: String(hint.label.dropFirst(typed.count))))
+    }
+    let overlay = vimJumpHintsView ?? VimJumpHintsView()
+    if overlay.superview !== self {
+      overlay.removeFromSuperview()
+      addSubview(overlay)
+    }
+    overlay.frame = bounds
+    overlay.autoresizingMask = [.width, .height]
+    overlay.labels = labels
+    vimJumpHintsView = overlay
+  }
+
+  var vimLineNumberOptions: VimLineNumberOptions {
+    lineNumbers.vimOptions
+  }
+
+  func vimSetLineNumberOptions(_ options: VimLineNumberOptions) {
+    let style = SourceEditorLineNumbers(options)
+    lineNumbers = style
+    (enclosingScrollView?.verticalRulerView as? OrgSourceEditorGutterView)?.lineNumbers = style
+    onLineNumbersChange?(style)
   }
 
   func vimStateDidChange() {

@@ -1828,7 +1828,9 @@ private struct OrgSourceEditorWithLinkTools: View {
       completionKeyHandler: codeLanguage == nil ? dateMentionKeyHandler : nil,
       proseController: activeProse,
       codeLanguage: codeLanguage,
-      vimMode: store.sourceEditorVimModeEnabled
+      vimMode: store.sourceEditorVimModeEnabled,
+      lineNumbers: prose ? .off : store.sourceEditorLineNumbers,
+      onLineNumbersChange: { store.sourceEditorLineNumbers = $0 }
     )
   }
 

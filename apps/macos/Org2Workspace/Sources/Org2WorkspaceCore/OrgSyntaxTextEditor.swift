@@ -1293,6 +1293,11 @@ final class OrgSyntaxTextView: NSTextView {
   var isTrackingMouseSelection = false
   /// Present while Vim mode is on for this editor.
   var vimState: VimTextViewState?
+  /// The gutter's line numbers, which Vim's `:set number` reads and changes.
+  var lineNumbers: SourceEditorLineNumbers = .off
+  var onLineNumbersChange: ((SourceEditorLineNumbers) -> Void)?
+  /// Labels drawn over the text by Vim's `gs` jump.
+  var vimJumpHintsView: VimJumpHintsView?
   private var crossEditorHighlightedRange: NSRange?
   private var pendingLatencyTokens: [WorkspaceInteractionLatency.Token] = []
 
@@ -2321,6 +2326,9 @@ struct OrgSyntaxTextEditor: NSViewRepresentable {
   let codeLanguage: String?
   /// Turns on Vim keybindings for the full-file source editor.
   let vimMode: Bool
+  /// Line numbers in the gutter; Vim's `:set number` reports changes here.
+  let lineNumbers: SourceEditorLineNumbers
+  let onLineNumbersChange: ((SourceEditorLineNumbers) -> Void)?
 
   var isProse: Bool { proseController != nil }
 
@@ -2368,11 +2376,15 @@ struct OrgSyntaxTextEditor: NSViewRepresentable {
     completionKeyHandler: ((OrgSyntaxTextEditorCompletionKey, OrgSyntaxTextEditorSelectionSnapshot) -> OrgSyntaxTextEditorCompletionKeyResult)? = nil,
     proseController: OrgProseEditorController? = nil,
     codeLanguage: String? = nil,
-    vimMode: Bool = false
+    vimMode: Bool = false,
+    lineNumbers: SourceEditorLineNumbers = .off,
+    onLineNumbersChange: ((SourceEditorLineNumbers) -> Void)? = nil
   ) {
     _text = text
     self.codeLanguage = codeLanguage
     self.vimMode = vimMode
+    self.lineNumbers = lineNumbers
+    self.onLineNumbersChange = onLineNumbersChange
     self.monospaced = monospaced
     self.showsScrollers = showsScrollers
     self.textInset = textInset
@@ -2414,6 +2426,34 @@ struct OrgSyntaxTextEditor: NSViewRepresentable {
     self.onReplaceDocumentSelection = onReplaceDocumentSelection
     self.completionKeyHandler = completionKeyHandler
     self.proseController = proseController
+  }
+
+  /// The gutter holds Org heading markers and, when turned on, line numbers.
+  private func installGutterIfNeeded(
+    in scrollView: NSScrollView,
+    textView: OrgSyntaxTextView,
+    coordinator: Coordinator
+  ) {
+    if let gutter = coordinator.gutterView {
+      gutter.showsHeadingMarkers = orgWritingCommands
+      gutter.lineNumbers = lineNumbers
+      return
+    }
+    guard orgWritingCommands || lineNumbers != .off else { return }
+    let gutter = OrgSourceEditorGutterView(scrollView: scrollView, textView: textView)
+    gutter.showsHeadingMarkers = orgWritingCommands
+    gutter.lineNumbers = lineNumbers
+    gutter.lineNumberAt = { [weak coordinator] offset in
+      coordinator?.gutterLineNumber(atUTF16Offset: offset)
+    }
+    gutter.performAction = { [weak coordinator, weak textView] action in
+      guard let textView else { return }
+      coordinator?.performGutterAction(action, in: textView)
+    }
+    scrollView.verticalRulerView = gutter
+    scrollView.hasVerticalRuler = true
+    scrollView.rulersVisible = true
+    coordinator.gutterView = gutter
   }
 
   func makeCoordinator() -> Coordinator {
@@ -2530,18 +2570,10 @@ struct OrgSyntaxTextEditor: NSViewRepresentable {
 
     scrollView.documentView = textView
     textView.continuesOrgStructure = orgWritingCommands
+    textView.lineNumbers = lineNumbers
+    textView.onLineNumbersChange = onLineNumbersChange
     textView.setVimModeEnabled(vimMode)
-    if orgWritingCommands {
-      let gutter = OrgSourceEditorGutterView(scrollView: scrollView, textView: textView)
-      gutter.performAction = { [weak coordinator = context.coordinator, weak textView] action in
-        guard let textView else { return }
-        coordinator?.performGutterAction(action, in: textView)
-      }
-      scrollView.verticalRulerView = gutter
-      scrollView.hasVerticalRuler = true
-      scrollView.rulersVisible = true
-      context.coordinator.gutterView = gutter
-    }
+    installGutterIfNeeded(in: scrollView, textView: textView, coordinator: context.coordinator)
     context.coordinator.observeScrolling(of: scrollView, textView: textView)
     context.coordinator.recordKnownText(text, utf16Length: textView.textStorage?.length)
     context.coordinator.scheduleLineIndexReset(text: text)
@@ -2581,7 +2613,10 @@ struct OrgSyntaxTextEditor: NSViewRepresentable {
     // document identity rather than whichever document is arriving now.
     let pendingTextOwner = context.coordinator.updateParent(self)
     textView.continuesOrgStructure = orgWritingCommands
+    textView.lineNumbers = lineNumbers
+    textView.onLineNumbersChange = onLineNumbersChange
     textView.setVimModeEnabled(vimMode)
+    installGutterIfNeeded(in: scrollView, textView: textView, coordinator: context.coordinator)
     textView.pasteAsOrgEnabled = pasteAsOrgEnabled
     textView.pasteDocumentIdentity = documentIdentity
     textView.pasteDocumentGeneration = documentGeneration
@@ -3350,6 +3385,7 @@ struct OrgSyntaxTextEditor: NSViewRepresentable {
       parent.proseController?.textDidChange()
       let currentUTF16Length = textView.textStorage?.length ?? 0
       synchronizeLineIndexIfNeeded(with: textView)
+      if parent.lineNumbers != .off { gutterView?.invalidateVisibleGeometry() }
 
       hasUnpublishedLocalText = true
       invalidateKnownText()
@@ -3440,6 +3476,7 @@ struct OrgSyntaxTextEditor: NSViewRepresentable {
         return
       }
       let selectedRange = textView.selectedRange()
+      if parent.lineNumbers == .relative { gutterView?.needsDisplay = true }
       parent.proseController?.selectionDidChange()
       unfoldIfSelectionEntersHiddenText(selectedRange, in: textView)
       scheduleViewportSourceLinePublishing(for: textView)
@@ -4897,6 +4934,12 @@ struct OrgSyntaxTextEditor: NSViewRepresentable {
       lineIndex.reset(with: text)
       isLineIndexReady = true
       pendingLineIndexEdits = []
+    }
+
+    /// The 1-based line at a UTF-16 offset, for gutter line numbers.
+    func gutterLineNumber(atUTF16Offset offset: Int) -> Int? {
+      guard isLineIndexReady else { return nil }
+      return lineIndex.lineNumber(atUTF16Offset: offset)
     }
 
     func scheduleLineIndexReset(text: String) {

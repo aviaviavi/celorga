@@ -163,6 +163,9 @@ extension VimEngine {
       repeatSubstitute(wholeFile: true, keepFlags: true)
 
     // Marks, macros, jumps.
+    case "gs":
+      guard let argument else { return }
+      beginJump(to: argument)
     case "m":
       guard let argument, let mark = argument.first, mark.isLetter || mark == "'" || mark == "`" else { fail(); return }
       marks[mark == "`" ? "'" : mark] = location
@@ -365,6 +368,9 @@ extension VimEngine {
     case "/", "?":
       commandLineReturnMode = mode
       beginCommandLine(Character(name), initial: "", fromVisual: true)
+    case "gs":
+      guard let argument else { return }
+      beginJump(to: argument)
     case "gv":
       guard let previous = lastVisual else { fail(); return }
       lastVisual = (mode, visualAnchor, visualCursor, curswant)

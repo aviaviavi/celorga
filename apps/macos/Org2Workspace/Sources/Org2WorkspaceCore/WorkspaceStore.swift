@@ -3324,6 +3324,12 @@ public final class WorkspaceStore {
       defaults.set(sourceEditorVimModeEnabled, forKey: sourceEditorVimModeKey)
     }
   }
+  /// Line numbers in the Source and Split editors' gutter.
+  public var sourceEditorLineNumbers: SourceEditorLineNumbers = .off {
+    didSet {
+      defaults.set(sourceEditorLineNumbers.rawValue, forKey: sourceEditorLineNumbersKey)
+    }
+  }
   public var sourceEditorPresentation: SourceEditorPresentation = .source {
     didSet {
       defaults.set(sourceEditorPresentation.rawValue, forKey: sourceEditorPresentationKey)
@@ -3643,6 +3649,7 @@ public final class WorkspaceStore {
   private let propertyDrawersExpandedByDefaultKey = "Org2Workspace.renderedDocument.propertyDrawersExpandedByDefault.v1"
   private let formatOrgFilesOnSaveKey = "Org2Workspace.sourceEditor.formatOrgFilesOnSave.v1"
   private let sourceEditorVimModeKey = "Org2Workspace.sourceEditor.vimMode.v1"
+  private let sourceEditorLineNumbersKey = "Org2Workspace.sourceEditor.lineNumbers.v1"
   private let sourceEditorPresentationKey = "Org2Workspace.sourceEditor.presentation"
   let documentPreviewOverridesKey = "Org2Workspace.documentPreview.overrides.v1"
   let documentViewportSourceLinesKey = "Org2Workspace.documentViewportSourceLines.v1"
@@ -4557,6 +4564,8 @@ public final class WorkspaceStore {
     propertyDrawersExpandedByDefault = defaults.object(forKey: propertyDrawersExpandedByDefaultKey) as? Bool ?? true
     formatOrgFilesOnSave = defaults.object(forKey: formatOrgFilesOnSaveKey) as? Bool ?? true
     sourceEditorVimModeEnabled = defaults.bool(forKey: sourceEditorVimModeKey)
+    sourceEditorLineNumbers = defaults.string(forKey: sourceEditorLineNumbersKey)
+      .flatMap(SourceEditorLineNumbers.init(rawValue:)) ?? .off
     sourceEditorPresentation = defaults.string(forKey: sourceEditorPresentationKey)
       .flatMap(SourceEditorPresentation.init(rawValue:)) ?? .source
     documentPreviewOverrides = Self.restoreDocumentPreviewOverrides(

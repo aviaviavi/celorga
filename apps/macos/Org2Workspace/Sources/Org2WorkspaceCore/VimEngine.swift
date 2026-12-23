@@ -75,10 +75,18 @@ protocol VimEditorHost: AnyObject {
   /// Text that `o` puts at the start of the new line below the line holding
   /// `location`, or nil for the line's plain indentation.
   func vimOpenLineBelowPrefix(forLineAt location: Int) -> String?
+  /// Draws `gs` jump labels over the text; an empty list removes them.
+  func vimShowJumpHints(_ hints: [VimJumpHint], typed: String)
+  /// The editor's line-number display, which `:set number` changes.
+  var vimLineNumberOptions: VimLineNumberOptions { get }
+  func vimSetLineNumberOptions(_ options: VimLineNumberOptions)
 }
 
 extension VimEditorHost {
   func vimOpenLineBelowPrefix(forLineAt location: Int) -> String? { nil }
+  func vimShowJumpHints(_ hints: [VimJumpHint], typed: String) {}
+  var vimLineNumberOptions: VimLineNumberOptions { VimLineNumberOptions(number: false, relativeNumber: false) }
+  func vimSetLineNumberOptions(_ options: VimLineNumberOptions) {}
 }
 
 @MainActor
@@ -213,6 +221,9 @@ final class VimEngine {
   var lastInsertLocation: Int?
   var lastChangeLocation: Int?
   var pendingOperatorSearch: (op: Operator, command: Command)?
+  /// Labels on screen after `gs{char}`, and the label keys typed so far.
+  var jumpHints: [VimJumpHint] = []
+  var jumpTyped = ""
 
   // Options (`:set`).
   var ignoreCase = false
@@ -285,6 +296,13 @@ final class VimEngine {
       message = nil
     }
     let handled: Bool
+    if !jumpHints.isEmpty {
+      handled = handleJumpKey(key)
+      if !isReplaying {
+        host?.vimStateDidChange()
+      }
+      return handled
+    }
     switch mode {
     case .insert:
       handled = handleInsertKey(key)
@@ -374,6 +392,7 @@ final class VimEngine {
 
   /// Resets to Normal mode, as when the editor loses focus or reloads.
   func reset() {
+    cancelJump()
     if mode == .insert || mode == .replace {
       finishInsertSession()
     }
@@ -579,6 +598,13 @@ final class VimEngine {
     case "g":
       guard index + 1 < keys.count else { return .incomplete }
       let second = keys[index + 1]
+      if second == "s" {
+        // gs{char}: EasyMotion-style jump to a labeled visible {char}.
+        guard index + 2 < keys.count else { return .incomplete }
+        let argument = keys[index + 2]
+        guard Self.isPrintableArgument(argument) else { return .invalid }
+        return done(.command("gs", argument: argument))
+      }
       if ["v", "i", "I", "J", "p", "P", "&", ";", "a", "8"].contains(second) {
         return done(.command("g" + second, argument: nil))
       }
