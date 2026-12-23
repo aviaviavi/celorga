@@ -212,6 +212,9 @@ enum AIChatThreadLinks {
   }
 
   static func threadID(from url: URL) -> UUID? {
+    if url.scheme?.lowercased() == CelorgaURL.scheme {
+      return CelorgaURL.target(url).flatMap(CelorgaURL.threadID)
+    }
     guard url.scheme == AIChatFileReference.deepLinkScheme, url.host == host,
           let raw = URLComponents(url: url, resolvingAgainstBaseURL: false)?
             .queryItems?.first(where: { $0.name == "id" })?.value
@@ -574,10 +577,16 @@ struct AIChatDocumentWebView: NSViewRepresentable {
           self.openFileReference?(reference)
         }
       }
+      var linkTarget: String?
+      if url.scheme?.lowercased() == CelorgaURL.scheme {
+        // celorga://id/ and celorga://file/ links; chat links open below.
+        linkTarget = CelorgaURL.target(url).map { CelorgaURL.absoluteTarget($0, corpusRoot: corpusRoot) }
+      } else if url.scheme == AIChatFileReference.deepLinkScheme, url.host == "open-link" {
+        linkTarget = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "target" })?.value
+      }
       if let threadID = AIChatThreadLinks.threadID(from: url) {
         openThread?(threadID)
-      } else if url.scheme == AIChatFileReference.deepLinkScheme, url.host == "open-link",
-        let target = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "target" })?.value {
+      } else if let target = linkTarget {
         if let resolved = linkResolver.resolve(target: target) {
           if OrgLinkSearchOption.idTargetNeedsFileSearch(target) {
             linkTask?.cancel()

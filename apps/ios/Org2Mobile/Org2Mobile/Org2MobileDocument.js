@@ -2781,6 +2781,66 @@ figure.org2-chart[data-org2-chart-interactive="true"] svg.org2-chart-svg { touch
     return doc.children.some(nodeDeclaresPresentation);
   }
 
+  // src/celorgaUrl.ts
+  var UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  function decode(value) {
+    try {
+      return decodeURIComponent(value);
+    } catch {
+      return null;
+    }
+  }
+  function safeRelativePath(path) {
+    if (!path || path.startsWith("/") || path.startsWith("~") || path.includes("\\")) return false;
+    return path.split("/").every((segment) => segment !== "" && segment !== "." && segment !== "..");
+  }
+  function fileTarget(path, selector) {
+    if (!safeRelativePath(path)) return null;
+    return selector ? `file:${path}::${selector}` : `file:${path}`;
+  }
+  function allowedTarget(target) {
+    const chat = /^org2-chat:([0-9a-f-]{36})(#[0-9a-f-]{36})?$/i.exec(target);
+    if (chat && UUID_PATTERN.test(chat[1])) return `org2-chat:${chat[1].toLowerCase()}${(chat[2] ?? "").toLowerCase()}`;
+    if (/^id:\S/.test(target)) return target;
+    if (target.startsWith("file:")) {
+      const rest = target.slice(5);
+      const separator = rest.indexOf("::");
+      return fileTarget(separator < 0 ? rest : rest.slice(0, separator), separator < 0 ? "" : rest.slice(separator + 2));
+    }
+    return null;
+  }
+  function celorgaUrlTarget(url) {
+    const match = /^celorga:\/\/([^/?#]*)(\/[^?#]*)?(?:\?([^#]*))?(?:#.*)?$/i.exec(url.trim());
+    if (!match) return null;
+    const kind = match[1].toLowerCase();
+    const path = (match[2] ?? "").replace(/^\//, "");
+    const query = new URLSearchParams(match[3] ?? "");
+    switch (kind) {
+      case "thread":
+      case "chat": {
+        const id = decode(path.replace(/\/$/, ""));
+        return id && UUID_PATTERN.test(id) ? `org2-chat:${id.toLowerCase()}` : null;
+      }
+      case "id": {
+        const id = decode(path.replace(/\/$/, ""));
+        return id && /^\S+$/.test(id) ? `id:${id}` : null;
+      }
+      case "file": {
+        const segments = path.split("/").map(decode);
+        if (segments.some((segment) => segment === null)) return null;
+        const line = query.get("line");
+        if (line !== null && !/^[1-9][0-9]*$/.test(line)) return null;
+        return fileTarget(segments.join("/"), line ?? "");
+      }
+      case "open": {
+        const target = query.get("target");
+        return target ? allowedTarget(target.trim()) : null;
+      }
+      default:
+        return null;
+    }
+  }
+
   // src/tableFormula.ts
   function cloneTable(table) {
     return {
@@ -5563,6 +5623,14 @@ ${rows}
     return new Map([...candidates].filter((entry) => entry[1] !== null));
   }
   function appLinkHref(rawTarget, expandedTarget, context) {
+    if (/^celorga:\/\//i.test(expandedTarget)) {
+      const target = celorgaUrlTarget(expandedTarget);
+      if (target?.startsWith("org2-chat:") || target?.startsWith("id:")) {
+        rawTarget = expandedTarget = target;
+      } else {
+        return expandedTarget;
+      }
+    }
     const chat = /^org2-chat:([0-9a-f-]{36})(?:#([0-9a-f-]{36}))?$/i.exec(expandedTarget);
     if (chat) return `org2-workspace://open-thread?id=${chat[1].toLowerCase()}`;
     if (context.embedded && context.sourcePath) {
@@ -5698,10 +5766,10 @@ ${expandedTarget}`;
     if (!IMAGE_LINK_EXTENSION.test(pathPart)) return null;
     if (/^https?:/i.test(pathPart)) return `${pathPart}${suffix}`;
     if (/^file:/i.test(pathPart)) {
-      const fileTarget = pathPart.slice(5);
-      if (fileTarget.startsWith("//")) return `file:${fileTarget}${suffix}`;
-      if (fileTarget.startsWith("/")) return `file://${fileTarget}${suffix}`;
-      return `${fileTarget}${suffix}`;
+      const fileTarget2 = pathPart.slice(5);
+      if (fileTarget2.startsWith("//")) return `file:${fileTarget2}${suffix}`;
+      if (fileTarget2.startsWith("/")) return `file://${fileTarget2}${suffix}`;
+      return `${fileTarget2}${suffix}`;
     }
     if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(pathPart)) return null;
     return `${pathPart}${suffix}`;

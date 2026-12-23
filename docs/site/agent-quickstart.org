@@ -240,6 +240,19 @@ read them through the normal authorized corpus tools when needed.
 
 Use =celorga embed resolve --target id:STABLE-ID --file notes/host.org --dir CORPUS --json= to validate a live note or heading reference. The read-only response supplies a portable =#+EMBED:= directive and source citation, without copying canonical content. =file:relative/note.org= embeds a whole note; ID resolution preserves compiled corpus semantics and rejects duplicates. An Org 10 search option such as =id:STABLE-ID::launch window= embeds the heading section that contains =<<launch window>>=. For a citation that survives file moves, use =[[id:STABLE-ID::42]]= (line 42 of the note that holds the ID); see the language reference for every search form. Celorga renders and refreshes these references inside the active corpus. HTML and reading-layout PDF exports keep references without fetching source content, and =publish document= emits a target-free omission marker. See [[file:editors-macos.org][the Mac workspace guide]] for the insertion UI and bounded rendering behavior.
 
+* Links that open Celorga
+
+A =celorga://= URL opens a chat, note, heading, or file in the Celorga app on the user's Mac or iPhone, from any app that shows a link: WhatsApp, Messages, Slack, email, or a browser.
+
+| URL | Opens |
+|-----+-------|
+| =celorga://thread/THREAD_ID= | an AI chat |
+| =celorga://id/ID= | the note or heading with that =:ID:= |
+| =celorga://file/notes/note.org?line=42= | a corpus-relative file, optionally at a line |
+| =celorga://open?target=TARGET= | an =id:=, corpus-relative =file:=, or =org2-chat:= Org link target, such as =file:notes/note.org::*Heading= |
+
+Use them whenever a message leaves Celorga, because =id:= and =file:= links do not open in other apps. Inside Celorga, =[[celorga://thread/THREAD_ID][chat title]]= links a chat in a reply or note, and Org =id:= and =file:= links keep working as before. File paths are relative to the corpus root; absolute paths and =..= are rejected, because the link may be opened on another device. The Mac app claims the scheme only in its daily build, so a development build installed beside it does not take links over.
+
 * Interactive HTML in Celorga
 
 For a diagram, game board, simulation, calculator, or other interactive view directly in AI chat, reply with a completed =#+begin_src html= block containing HTML, CSS, inline SVG, and inline =<script>=. The app runs it as a live preview with expandable source, sized to its content; =#+begin_src html :height 480= fixes the height instead. Scripts may load libraries, styles, fonts, images, and data over HTTPS. The preview runs in an opaque-origin sandbox, so it cannot read or script the chat, the corpus, local files, or the app; put any corpus data the page needs inline. To keep a page as a durable file, use the reviewed workspace tools to create a =.html=, =.htm=, or =.xhtml= file and link it from chat. Existing files still require a read and SHA-bound replacement preview.

@@ -83,6 +83,8 @@ writeInfoPlist("/fixture/Test.app");`, {
     });
     const plist = outputs.get("/fixture/Test.app/Contents/Info.plist");
     assert.match(plist, /<key>NSAppleEventsUsageDescription<\/key>\s*<string>[^<]+<\/string>/);
+    // Development builds never claim celorga:// links from the daily app.
+    assert.doesNotMatch(plist, /CFBundleURLSchemes/);
     assert.match(plist, /connects your local AI agent to computer-control helpers/);
     if (displayName.includes("&")) assert.match(plist, /Preview &amp; Test connects/);
     if (process.platform === "darwin") {
@@ -112,6 +114,30 @@ writeInfoPlist("/fixture/Test.app");`, {
         }
       }
     }
+  }
+}
+
+// The daily app registers celorga:// links from other apps and browsers.
+{
+  const writerStart = macAppBuildSource.indexOf("function writeInfoPlist(bundlePath) {");
+  const writerEnd = macAppBuildSource.indexOf("\nfunction copySparkleFramework(", writerStart);
+  const xmlEscapeSource = macAppBuildSource.match(/function xmlEscape\(value\) \{[\s\S]*?\n\}/)?.[0];
+  const outputs = new Map();
+  runInNewContext(`${xmlEscapeSource}\n${macAppBuildSource.slice(writerStart, writerEnd)}
+writeInfoPlist("/fixture/Test.app");`, {
+    join, displayName: "Celorga", bundleFileName: "Celorga", usesLocalizedDisplayName: false,
+    executableName: "Celorga", bundleIdentifier: "org.org2.workspace",
+    packageVersion: "1.0.0", swiftBuildConfiguration: "release",
+    googleOAuthClientID: "", googleOAuthClientSecret: "",
+    sparkleUpdateConfiguration: () => ({ enabled: false }),
+    mkdirSync: () => {},
+    writeFileSync: (path, text) => outputs.set(path, text),
+  });
+  const plist = outputs.get("/fixture/Test.app/Contents/Info.plist");
+  assert.match(plist, /<key>CFBundleURLSchemes<\/key>\s*<array>\s*<string>celorga<\/string>\s*<\/array>/);
+  if (process.platform === "darwin") {
+    const lint = spawnSync("plutil", ["-lint", "-"], { input: plist, encoding: "utf8" });
+    assert.equal(lint.status, 0, lint.stderr || lint.stdout);
   }
 }
 

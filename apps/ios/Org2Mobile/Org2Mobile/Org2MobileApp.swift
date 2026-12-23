@@ -8,8 +8,28 @@ extension Notification.Name {
   static let org2OpenMobileNewChat = Notification.Name("org2.openMobileNewChat")
   static let org2NotificationDestinationPending = Notification.Name("org2.notificationDestinationPending")
   static let org2OpenRemoteThread = Notification.Name("org2.openRemoteThread")
+  static let org2CelorgaURLPending = Notification.Name("org2.celorgaURLPending")
   static let org2RemotePushTokenUpdated = Notification.Name("org2.remotePushTokenUpdated")
   static let org2RemotePushRegistrationFailed = Notification.Name("org2.remotePushRegistrationFailed")
+}
+
+/// The last celorga:// URL the system handed the app. A cold launch delivers
+/// it before the workspace tabs exist, so the tabs take it when they appear.
+@MainActor
+enum MobileCelorgaURLInbox {
+  private(set) static var pendingTarget: String?
+
+  /// Keeps a URL that names something Celorga opens; ignores anything else.
+  static func receive(_ url: URL) {
+    guard let target = MobileCelorgaURL.target(url) else { return }
+    pendingTarget = target
+    NotificationCenter.default.post(name: .org2CelorgaURLPending, object: nil)
+  }
+
+  static func take() -> String? {
+    defer { pendingTarget = nil }
+    return pendingTarget
+  }
 }
 
 final class Org2MobileAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
@@ -189,6 +209,11 @@ private struct StartupHostView: View {
         mobileRemote.setAppActive(scenePhase == .active)
         isReady = true
       }
+    }
+    .onOpenURL { url in
+      // celorga://thread/ID, celorga://id/ID, and celorga://file/PATH links
+      // from other apps, Safari, or a chat reply.
+      MobileCelorgaURLInbox.receive(url)
     }
     .onChange(of: scenePhase) { _, phase in
       if phase == .active {

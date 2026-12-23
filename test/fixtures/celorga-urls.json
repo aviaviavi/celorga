@@ -1,0 +1,38 @@
+{
+  "parse": [
+    { "url": "celorga://thread/C16F31B8-DE3C-49DF-A011-DC2BC623E21E", "target": "org2-chat:c16f31b8-de3c-49df-a011-dc2bc623e21e" },
+    { "url": "celorga://chat/c16f31b8-de3c-49df-a011-dc2bc623e21e/", "target": "org2-chat:c16f31b8-de3c-49df-a011-dc2bc623e21e" },
+    { "url": "CELORGA://Thread/c16f31b8-de3c-49df-a011-dc2bc623e21e", "target": "org2-chat:c16f31b8-de3c-49df-a011-dc2bc623e21e" },
+    { "url": "celorga://id/88001100-E23F-4859-AE55-92DF3B6D8DC3", "target": "id:88001100-E23F-4859-AE55-92DF3B6D8DC3" },
+    { "url": "celorga://id/coffee%3Arecipe", "target": "id:coffee:recipe" },
+    { "url": "celorga://file/notes/recipes.org", "target": "file:notes/recipes.org" },
+    { "url": "celorga://file/notes/recipes.org?line=42", "target": "file:notes/recipes.org::42" },
+    { "url": "celorga://file/views/My%20Report.org", "target": "file:views/My Report.org" },
+    { "url": "celorga://open?target=file%3Anotes%2Frecipes.org%3A%3A*Coffee", "target": "file:notes/recipes.org::*Coffee" },
+    { "url": "celorga://open?target=id%3Acoffee", "target": "id:coffee" },
+    { "url": "celorga://open?target=org2-chat%3Ac16f31b8-de3c-49df-a011-dc2bc623e21e", "target": "org2-chat:c16f31b8-de3c-49df-a011-dc2bc623e21e" },
+    { "url": "celorga://thread/not-a-uuid", "target": null },
+    { "url": "celorga://id/", "target": null },
+    { "url": "celorga://file/", "target": null },
+    { "url": "celorga://file//etc/passwd", "target": null },
+    { "url": "celorga://file/notes/../../secret.org", "target": null },
+    { "url": "celorga://file/notes/recipes.org?line=0", "target": null },
+    { "url": "celorga://file/notes/recipes.org?line=abc", "target": null },
+    { "url": "celorga://open?target=https%3A%2F%2Fexample.com", "target": null },
+    { "url": "celorga://open?target=file%3A%2Fetc%2Fpasswd", "target": null },
+    { "url": "celorga://open", "target": null },
+    { "url": "celorga://agenda", "target": null },
+    { "url": "org2-workspace://open-thread?id=c16f31b8-de3c-49df-a011-dc2bc623e21e", "target": null },
+    { "url": "https://celorga.io/thread/c16f31b8-de3c-49df-a011-dc2bc623e21e", "target": null }
+  ],
+  "format": [
+    { "target": "org2-chat:C16F31B8-DE3C-49DF-A011-DC2BC623E21E", "url": "celorga://thread/c16f31b8-de3c-49df-a011-dc2bc623e21e" },
+    { "target": "id:88001100-E23F-4859-AE55-92DF3B6D8DC3", "url": "celorga://id/88001100-E23F-4859-AE55-92DF3B6D8DC3" },
+    { "target": "file:notes/recipes.org", "url": "celorga://file/notes/recipes.org" },
+    { "target": "file:notes/recipes.org::42", "url": "celorga://file/notes/recipes.org?line=42" },
+    { "target": "file:views/My Report.org", "url": "celorga://file/views/My%20Report.org" },
+    { "target": "file:notes/recipes.org::*Coffee", "url": "celorga://open?target=file%3Anotes%2Frecipes.org%3A%3A*Coffee" },
+    { "target": "file:/Users/avi/notes/recipes.org", "url": null },
+    { "target": "https://example.com", "url": null }
+  ]
+}

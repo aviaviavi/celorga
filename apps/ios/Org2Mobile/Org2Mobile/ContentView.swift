@@ -129,9 +129,13 @@ private struct WorkspaceTabs: View {
         }
       }
       openPendingNotification()
+      openPendingCelorgaURL()
     }
     .onChange(of: scenePhase) { _, phase in
       if phase == .active { openPendingNotification() }
+    }
+    .onReceive(NotificationCenter.default.publisher(for: .org2CelorgaURLPending)) { _ in
+      openPendingCelorgaURL()
     }
     .onChange(of: remote.isPaired) { _, paired in
       if paired { openPendingNotification() }
@@ -241,6 +245,18 @@ private struct WorkspaceTabs: View {
       show(.agenda)
     }
     inbox.acknowledge(pending)
+  }
+
+  /// Opens a celorga:// URL: a chat, or a note, heading, or file in the corpus.
+  private func openPendingCelorgaURL() {
+    guard let target = MobileCelorgaURLInbox.take() else { return }
+    closeSidebar()
+    guard remote.isPaired else { show(.settings); return }
+    if let threadID = MobileCelorgaURL.threadID(target) {
+      show(.thread(threadID))
+    } else {
+      show(.document(.link(target)))
+    }
   }
 
   private func closeSidebar() {

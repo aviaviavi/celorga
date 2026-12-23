@@ -48,6 +48,9 @@ struct Org2WorkspaceApp: App {
           appDelegate.prepareForTermination = { [store] in
             await store.prepareForTermination()
           }
+          appDelegate.openCelorgaURL = { [store] url in
+            _ = store.openCelorgaURL(url)
+          }
           store.gitHubStarPromptShownHandler = { [weak telemetry = appDelegate.telemetry] in
             telemetry?.recordEvent(OpenOrgLaunchTelemetry.gitHubStarPromptShownEvent)
           }
@@ -605,6 +608,29 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     NSApplication.shared.activate(ignoringOtherApps: true)
     for window in NSApplication.shared.windows {
       WorkspaceWindowConfigurator.configure(window)
+    }
+  }
+
+  /// Opens celorga:// links from other apps and browsers. A link that
+  /// launches the app waits for the workspace window to set the handler.
+  var openCelorgaURL: ((URL) -> Void)? {
+    didSet {
+      guard let openCelorgaURL, !pendingCelorgaURLs.isEmpty else { return }
+      let urls = pendingCelorgaURLs
+      pendingCelorgaURLs = []
+      urls.forEach(openCelorgaURL)
+    }
+  }
+  private var pendingCelorgaURLs: [URL] = []
+
+  func application(_ application: NSApplication, open urls: [URL]) {
+    let links = urls.filter { $0.scheme?.lowercased() == CelorgaURL.scheme }
+    guard !links.isEmpty else { return }
+    application.activate(ignoringOtherApps: true)
+    if let openCelorgaURL {
+      links.forEach(openCelorgaURL)
+    } else {
+      pendingCelorgaURLs.append(contentsOf: links)
     }
   }
 

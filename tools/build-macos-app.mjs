@@ -556,6 +556,24 @@ function writeInfoPlist(bundlePath) {
   <key>OpenOrgGoogleOAuthClientSecret</key>
   <string>${xmlEscape(googleOAuthClientSecret)}</string>`
     : ""}`;
+  // Only the daily app owns celorga:// links, so a development or preview
+  // build installed beside it never takes them over.
+  const celorgaURLTypes = bundleIdentifier === "org.org2.workspace"
+    ? `
+  <key>CFBundleURLTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeRole</key>
+      <string>Viewer</string>
+      <key>CFBundleURLName</key>
+      <string>org.org2.celorga-link</string>
+      <key>CFBundleURLSchemes</key>
+      <array>
+        <string>celorga</string>
+      </array>
+    </dict>
+  </array>`
+    : "";
   const plist = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -579,7 +597,7 @@ function writeInfoPlist(bundlePath) {
   <key>CFBundleShortVersionString</key>
   <string>${xmlEscape(packageVersion)}</string>
   <key>CFBundleVersion</key>
-  <string>${xmlEscape(packageVersion)}</string>${sparkleConfiguration}${googleOAuthConfiguration}
+  <string>${xmlEscape(packageVersion)}</string>${celorgaURLTypes}${sparkleConfiguration}${googleOAuthConfiguration}
   <key>Org2BuildConfiguration</key>
   <string>${xmlEscape(swiftBuildConfiguration)}</string>
 ${usesLocalizedDisplayName ? `  <key>LSHasLocalizedDisplayName</key>

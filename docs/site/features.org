@@ -158,6 +158,7 @@
         <li><strong>AI briefs</strong>A sourced summary beside the note</li>
         <li><strong>Search</strong>Fuzzy search on Mac and iPhone, filtered to headings, TODOs, text, chats, pages, files, or agent work</li>
         <li><strong>Find any file on your Mac</strong>Search every file and folder by name, newest first, with repeat downloads shown as one result</li>
+        <li><strong>celorga:// links</strong>Open a chat, note, heading, or file in Celorga on Mac or iPhone from any app, including links your agents send</li>
       </ul>
       <p class="celorga-feature-links"><a href="workflows.html">Everyday workflows</a></p>
     </div>

@@ -38,6 +38,7 @@ import {
 } from "./link-abbrev.js";
 import { COMPAT_CONTENT_CLOSE, COMPAT_CONTENT_OPEN, COMPAT_CONTENT_STYLE_SECTION } from "./publish-defaults.js";
 import { isPresentationDocument } from "./presentation.js";
+import { celorgaUrlTarget } from "./celorgaUrl.js";
 import { evaluateTableNode } from "./tableFormula.js";
 import type { Org2PluginRender } from "./pluginRuntime.js";
 import type { LiveEmbedResolver } from "./liveEmbeds.js";
@@ -1474,6 +1475,16 @@ function embeddedSourceAnchorLines(document: DocumentNode): Map<string, number> 
 }
 
 function appLinkHref(rawTarget: string, expandedTarget: string, context: RenderContext): string {
+  if (/^celorga:\/\//i.test(expandedTarget)) {
+    // Chats and IDs open in place. A file URL is corpus-relative, unlike a
+    // note's file: link, so the app opens it through its URL handler.
+    const target = celorgaUrlTarget(expandedTarget);
+    if (target?.startsWith("org2-chat:") || target?.startsWith("id:")) {
+      rawTarget = expandedTarget = target;
+    } else {
+      return expandedTarget;
+    }
+  }
   const chat = /^org2-chat:([0-9a-f-]{36})(?:#([0-9a-f-]{36}))?$/i.exec(expandedTarget);
   if (chat) return `org2-workspace://open-thread?id=${chat[1]!.toLowerCase()}`;
   if (context.embedded && context.sourcePath) {

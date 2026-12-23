@@ -74,6 +74,10 @@ final class AIChatChoicesTests: XCTestCase {
     // The capabilities ride inside the contract every runtime prompt carries.
     XCTAssertTrue(contract.contains("Interactive content"))
     XCTAssertTrue(contract.contains("Celorga chat capabilities"))
+    // Every agent, OpenClaw included, learns the links that open Celorga from other apps.
+    XCTAssertTrue(contract.contains("=celorga://thread/THREAD_ID="))
+    XCTAssertTrue(contract.contains("=celorga://id/ID="))
+    XCTAssertTrue(contract.contains("messages sent outside Celorga"))
   }
 
   func testTranscriptPagePostsChoiceClicks() {

@@ -1903,6 +1903,18 @@ struct OrgHTMLDocumentView: NSViewRepresentable {
         return
       }
 
+      if url.scheme?.lowercased() == CelorgaURL.scheme {
+        // celorga://file/ paths are corpus-relative, not note-relative.
+        if let target = CelorgaURL.target(url) {
+          open(
+            target: CelorgaURL.absoluteTarget(target, corpusRoot: corpusRoot),
+            inNewTab: navigationAction.modifierFlags.contains(.command)
+          )
+        }
+        decisionHandler(.cancel)
+        return
+      }
+
       if url.scheme?.lowercased() == AIChatFileReference.deepLinkScheme,
          url.host == "ask-ai",
          let rawLine = URLComponents(url: url, resolvingAgainstBaseURL: false)?

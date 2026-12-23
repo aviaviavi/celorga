@@ -1370,6 +1370,47 @@ extension WorkspaceStore {
     selectAIChatThread(id)
   }
 
+  /// Opens a celorga:// URL from another app or a browser: a chat, or a note,
+  /// heading, or corpus-relative file. Returns false for a URL that names
+  /// nothing Celorga opens.
+  @discardableResult
+  public func openCelorgaURL(_ url: URL) -> Bool {
+    guard let target = CelorgaURL.target(url) else {
+      statusText = "Celorga can't open \(url.absoluteString)"
+      return false
+    }
+    if let threadID = CelorgaURL.threadID(target) {
+      openAIChatThreadLink(threadID)
+      return true
+    }
+    let absolute = CelorgaURL.absoluteTarget(target, corpusRoot: corpusRoot)
+    if let resolved = orgRoamLinkResolver.resolve(target: absolute) {
+      openChatFileReference(resolved.fileReference, highlightsLine: true)
+      return true
+    }
+    guard absolute.hasPrefix("file:"), let corpusRoot else {
+      statusText = "That link's note is not in this corpus: \(target)"
+      return true
+    }
+    Task { @MainActor [weak self] in
+      let resolved = await OrgHTMLLinkTarget.resolve(
+        absolute,
+        relativeTo: corpusRoot.appendingPathComponent("index.org").path,
+        corpusRoot: corpusRoot
+      )
+      guard let self else { return }
+      guard let resolved, FileManager.default.fileExists(atPath: resolved.url.path) else {
+        self.statusText = "That link's file is not in this corpus: \(target)"
+        return
+      }
+      self.openChatFileReference(
+        AIChatFileReference(path: resolved.url.path, line: resolved.line),
+        highlightsLine: true
+      )
+    }
+    return true
+  }
+
   public func selectAIChatSearchResult(_ result: AIChatSearchResult) {
     navigateToSurface(.aiChat)
     selectAIChatThread(result.threadID)

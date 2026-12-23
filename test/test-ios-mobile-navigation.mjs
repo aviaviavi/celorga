@@ -384,3 +384,19 @@ console.log("iOS thread outputs tests passed");
   }
   console.log("iOS on-device dictation contract tests passed");
 }
+
+// celorga:// links from other apps, Safari, or a chat reply open the chat or
+// note they name, including on a cold launch.
+{
+  const infoPlist = readFileSync(resolve("apps/ios/Org2Mobile/Org2Mobile/Info.plist"), "utf8");
+  assert.match(infoPlist, /<key>CFBundleURLSchemes<\/key>\s*<array>\s*<string>celorga<\/string>/);
+  const project = readFileSync(resolve("apps/ios/Org2Mobile/Org2Mobile.xcodeproj/project.pbxproj"), "utf8");
+  assert.match(project, /MobileCelorgaURL\.swift in Sources \*\/,/, "The app target compiles the URL parser");
+  assert.match(appSource, /\.onOpenURL \{ url in[\s\S]{0,200}MobileCelorgaURLInbox\.receive\(url\)/);
+  assert.match(workspaceTabs, /\.onAppear \{[\s\S]*openPendingCelorgaURL\(\)/, "A cold-launch link opens once the tabs appear");
+  assert.match(workspaceTabs, /\.org2CelorgaURLPending[\s\S]{0,80}openPendingCelorgaURL\(\)/);
+  assert.match(workspaceTabs, /MobileCelorgaURL\.threadID\(target\) \{\s*show\(\.thread\(threadID\)\)\s*\} else \{\s*show\(\.document\(\.link\(target\)\)\)/);
+  assert.match(remoteViews, /case \.link\(let target\):[\s\S]{0,300}target: target/, "A link destination resolves its Org target");
+  assert.match(remoteViews, /url\.host == "open-thread"[\s\S]{0,500}\.org2OpenRemoteThread/, "Chat links in documents open the chat");
+  console.log("iOS celorga:// link routing contract tests passed");
+}

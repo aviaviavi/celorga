@@ -46,6 +46,7 @@
 		0A1001A12C20000000000003 /* AudioApprovalController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A1002A12C20000000000003 /* AudioApprovalController.swift */; };
 		0A1001A12C20000000000004 /* AudioApprovalSettingsSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A1002A12C20000000000004 /* AudioApprovalSettingsSection.swift */; };
 		FA10010D2C20000000000001 /* MobileNotificationRouting.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA10020F2C20000000000001 /* MobileNotificationRouting.swift */; };
+		CE1A0E012C20000000000001 /* MobileCelorgaURL.swift in Sources */ = {isa = PBXBuildFile; fileRef = CE1A0E022C20000000000001 /* MobileCelorgaURL.swift */; };
 		0A10010E2C20000000000001 /* MobileRemoteClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A1002102C20000000000001 /* MobileRemoteClient.swift */; };
 		0A1001802C20000000000001 /* MobileRemoteTranscriptPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A1002802C20000000000001 /* MobileRemoteTranscriptPage.swift */; };
 		0A10010F2C20000000000001 /* MobileRemoteStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A1002112C20000000000001 /* MobileRemoteStore.swift */; };
@@ -109,6 +110,7 @@
 		0A1002A12C20000000000003 /* AudioApprovalController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioApprovalController.swift; sourceTree = "<group>"; };
 		0A1002A12C20000000000004 /* AudioApprovalSettingsSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioApprovalSettingsSection.swift; sourceTree = "<group>"; };
 		FA10020F2C20000000000001 /* MobileNotificationRouting.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileNotificationRouting.swift; sourceTree = "<group>"; };
+		CE1A0E022C20000000000001 /* MobileCelorgaURL.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileCelorgaURL.swift; sourceTree = "<group>"; };
 		0A1002102C20000000000001 /* MobileRemoteClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileRemoteClient.swift; sourceTree = "<group>"; };
 		0A1002802C20000000000001 /* MobileRemoteTranscriptPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileRemoteTranscriptPage.swift; sourceTree = "<group>"; };
 		0A1002112C20000000000001 /* MobileRemoteStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileRemoteStore.swift; sourceTree = "<group>"; };
@@ -181,6 +183,7 @@
 				0A1002A12C20000000000003 /* AudioApprovalController.swift */,
 				0A1002A12C20000000000004 /* AudioApprovalSettingsSection.swift */,
 				FA10020F2C20000000000001 /* MobileNotificationRouting.swift */,
+				CE1A0E022C20000000000001 /* MobileCelorgaURL.swift */,
 				0A1002102C20000000000001 /* MobileRemoteClient.swift */,
 		0A1002802C20000000000001 /* MobileRemoteTranscriptPage.swift */,
 				0A1002112C20000000000001 /* MobileRemoteStore.swift */,
@@ -352,6 +355,7 @@
 				0A1001A12C20000000000003 /* AudioApprovalController.swift in Sources */,
 				0A1001A12C20000000000004 /* AudioApprovalSettingsSection.swift in Sources */,
 				FA10010D2C20000000000001 /* MobileNotificationRouting.swift in Sources */,
+				CE1A0E012C20000000000001 /* MobileCelorgaURL.swift in Sources */,
 				0A10010E2C20000000000001 /* MobileRemoteClient.swift in Sources */,
 		0A1001802C20000000000001 /* MobileRemoteTranscriptPage.swift in Sources */,
 				0A10010F2C20000000000001 /* MobileRemoteStore.swift in Sources */,

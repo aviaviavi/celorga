@@ -489,6 +489,7 @@ public struct AIChatWorkspaceContext: Sendable {
   - Bring another agent into this conversation; never message it in an unrelated older thread. Shared room: @mention it in your reply. Elsewhere, =celorga thread post ORG2_AI_CHAT_THREAD_ID --message TEXT --author NAME --request-turn @AGENT --apply= brings it into this same chat.
   - Separate work: =celorga thread create --destination @AGENT= starts a new chat; =celorga thread send THREAD_ID= (MCP =celorga_thread_send=) only continues a chat about this work; =celorga thread wait= awaits a reply. Do not create an automation, workflow, cron job, scheduled task, or helper script just to deliver a message or trigger a turn.
   - Durable delegated work: =celorga run create --agent-ref ID= or =celorga todo assign --agent-ref ID=. Create an automation only for recurring or scheduled work.
+  - celorga:// links open Celorga on the user's Mac or iPhone from anywhere: =celorga://thread/THREAD_ID= for a chat, =celorga://id/ID= for a note or heading with an :ID:, =celorga://file/notes/note.org?line=42= for a corpus-relative file. Link a chat in a reply as [[celorga://thread/THREAD_ID][chat title]]; keep file: links for citations. In messages sent outside Celorga (WhatsApp, Slack, email), use celorga:// links, because file: and id: links don't open there.
   """
 
   nonisolated static let agentOperatingGuidance = """

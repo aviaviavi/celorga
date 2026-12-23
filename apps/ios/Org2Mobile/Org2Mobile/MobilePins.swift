@@ -69,6 +69,8 @@ enum MobileDocumentDestination: Hashable {
   case file(String)
   case entry(MobilePinnedEntry)
   case daily(Date)
+  /// An Org link target from a celorga:// URL: `id:ID` or a corpus-relative `file:` target.
+  case link(String)
 }
 
 enum MobileDailyNoteTarget: CaseIterable, Identifiable {

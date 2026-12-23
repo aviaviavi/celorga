@@ -4496,6 +4496,14 @@ struct MobileDocumentDestinationView: View {
           label: entry.title,
           target: entry.linkTarget
         )
+      case .link(let target):
+        let path = MobileDocumentLink.parse(target)?.path ?? ""
+        citation = MobileRemoteFileCitation(
+          path: path,
+          line: nil,
+          label: path.isEmpty ? "Note" : URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent,
+          target: target
+        )
       case .daily(let date):
         guard remote.isPaired else {
           errorMessage = "Connect a host to open daily notes."
@@ -5466,7 +5474,15 @@ private struct MobileRenderedDocumentView: UIViewRepresentable {
             decisionHandler(.allow)
             return
           }
-          if url.scheme == "org2-workspace", url.host == "open-link",
+          if url.scheme?.lowercased() == MobileCelorgaURL.scheme {
+            // A corpus-relative celorga:// file link opens through the app's URL handler.
+            UIApplication.shared.open(url)
+          } else if url.scheme == "org2-workspace", url.host == "open-thread",
+             let id = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "id" })?.value,
+             UUID(uuidString: id) != nil {
+            // Chat links (org2-chat: and celorga://thread/) open the chat.
+            NotificationCenter.default.post(name: .org2OpenRemoteThread, object: nil, userInfo: ["threadID": id])
+          } else if url.scheme == "org2-workspace", url.host == "open-link",
              let target = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "target" })?.value {
             openDocumentLink(target)
           } else if ["https", "http", "mailto"].contains(url.scheme?.lowercased() ?? "") {
