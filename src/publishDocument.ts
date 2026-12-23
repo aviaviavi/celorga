@@ -12,7 +12,7 @@ import type {
   TimestampNode,
 } from "./ast.js";
 import { renderOrgCharts, type ChartTableData } from "./chartRender.js";
-import { renderOrgDocumentToHtml } from "./export.js";
+import { HTML_PREVIEW_CONTENT_POLICY, HTML_PREVIEW_HOST_SCRIPT, renderOrgDocumentToHtml } from "./export.js";
 import {
   buildBuiltInLinkAbbreviations,
   collectLinkAbbreviationsFromDoc,
@@ -865,12 +865,33 @@ function sharePreviewHeadIncludes(doc: DocumentNode, title: string): string[] {
   ].filter(Boolean);
 }
 
+function contentSecurityPolicyMeta(contentPolicy: string): string {
+  return `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; ${contentPolicy}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'" />`;
+}
+
+const SCRIPT_FREE_POLICY_META = contentSecurityPolicyMeta("img-src data:; style-src 'unsafe-inline'");
+
+/**
+ * A page with live HTML previews needs a wider policy, because the sandboxed
+ * preview frames inherit it. The page itself still holds only sanitized
+ * content plus the fixed frame-sizing script. The `celorga-html-previews`
+ * marker tells the app's Local Link host to send a matching header.
+ */
+function enableHtmlPreviews(html: string): string {
+  if (!html.includes('<figure class="org2-html-preview"')) return html;
+  return html.replace(SCRIPT_FREE_POLICY_META, () => [
+    contentSecurityPolicyMeta(HTML_PREVIEW_CONTENT_POLICY),
+    '<meta name="celorga-html-previews" content="live" />',
+    `<script id="celorga-html-preview-host">\n${HTML_PREVIEW_HOST_SCRIPT}\n</script>`,
+  ].join("\n"));
+}
+
 function disclosureHeadIncludes(allowIndexing: boolean): string[] {
   const indexing = allowIndexing ? "index, follow" : "noindex, nofollow, noarchive";
   return [
     `<meta name="robots" content="${indexing}" />`,
     '<meta name="referrer" content="no-referrer" />',
-    '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data:; style-src \'unsafe-inline\'; base-uri \'none\'; form-action \'none\'; frame-ancestors \'none\'; object-src \'none\'" />',
+    SCRIPT_FREE_POLICY_META,
   ];
 }
 
@@ -936,7 +957,7 @@ export function preparePublishedDocument(options: PreparePublishedDocumentOption
     profile: "publish",
     charts,
   });
-  const html = hardenExternalLinks(rendered.html);
+  const html = enableHtmlPreviews(hardenExternalLinks(rendered.html));
   const assets = [...context.assetsByPath.values()]
     .map(({ name, mediaType, bytes, sha256: assetHash }) => ({ name, mediaType, bytes, sha256: assetHash }))
     .sort((left, right) => left.name.localeCompare(right.name) || left.sha256.localeCompare(right.sha256));

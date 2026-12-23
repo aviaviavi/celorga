@@ -557,9 +557,10 @@ declare const HTMLRewriter: {
 
 /**
  * The bar a restricted page shows its viewer: who they are signed in as, as a
- * link to the gate's account page. Celorga-published pages allow no scripts
- * or network access, and whoever runs the gate can already see who signs in,
- * so naming the account here reveals nothing new.
+ * link to the gate's account page. The only code an author can put in a
+ * Celorga-published page runs in opaque-origin preview frames, which cannot
+ * read this bar, and whoever runs the gate can already see who signs in, so
+ * naming the account here reveals nothing new.
  */
 export function gateAccountBarHtml(url: URL, email: string): string {
   const href = new URL(ACCOUNT_PATH, url.origin);

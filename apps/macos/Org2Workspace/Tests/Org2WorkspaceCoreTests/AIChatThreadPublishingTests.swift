@@ -96,6 +96,26 @@ final class AIChatThreadPublishingTests: XCTestCase {
     XCTAssertEqual((revisionResponse as? HTTPURLResponse)?.statusCode, 404)
   }
 
+  func testStaticPublicationsWithHTMLPreviewsLetTheFramesRunScripts() async throws {
+    let host = LocalDocumentPublicationHost(bindHost: "127.0.0.1", advertisedHost: "127.0.0.1")
+    defer { host.stop() }
+    let page = #"<html><head><meta name="celorga-html-previews" content="live" /></head></html>"#
+    let publication = try await host.publish(html: Data(page.utf8), title: "Demo")
+
+    let (_, response) = try await URLSession.shared.data(from: publication.localURL)
+    let policy = try XCTUnwrap(
+      (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Security-Policy")
+    )
+    // The frames inherit this header, so a default-src would block them.
+    XCTAssertFalse(policy.contains("default-src"))
+    XCTAssertTrue(policy.contains("frame-ancestors 'none'"))
+    XCTAssertFalse(
+      LocalDocumentPublicationHost.hasHTMLPreviews(
+        Data("&lt;meta name=&quot;celorga-html-previews&quot; content=&quot;live&quot; /&gt;".utf8)
+      )
+    )
+  }
+
   func testPublishableMessagesKeepOnlyDeliveredConversationText() {
     let context = AIChatContextPresentation.automaticContext(
       kind: "note",

@@ -173,6 +173,28 @@ try {
   const quotedDescription = quotedOg.html.match(/<meta property="og:description" content="([^"]*)" \/>/)?.[1] || "";
   assert.ok(quotedDescription.length <= 200 && quotedDescription.endsWith("…"), quotedDescription);
 
+  // HTML blocks are live, sandboxed previews, as in the app's reader.
+  const livePage = preparePublishedDocument({
+    sourceText: `#+TITLE: Demo
+
+#+begin_src html
+<p id="out">Card</p><script>document.getElementById("out").textContent = "Live"</script>
+#+end_src
+`,
+  }).html;
+  const pagePolicy = (page) => page.match(/<meta http-equiv="Content-Security-Policy" content="([^"]*)"/)?.[1] || "";
+  assert.match(livePage, /<iframe title="HTML preview" sandbox="allow-scripts allow-forms allow-popups"/);
+  assert.match(livePage, /<meta name="celorga-html-previews" content="live" \/>/);
+  assert.match(livePage, /<script id="celorga-html-preview-host">/);
+  assert.match(pagePolicy(livePage), /^default-src 'none'; script-src 'unsafe-inline'/);
+  assert.match(pagePolicy(livePage), /form-action 'none'; frame-ancestors 'none'; object-src 'none'$/);
+  assert.doesNotMatch(livePage, /<script>document\.getElementById/, "the block never runs in the page itself");
+  const quotedPage = preparePublishedDocument({
+    sourceText: '#+TITLE: Quoted\n\n#+begin_src js\nconst a = \'<figure class="org2-html-preview"\';\n#+end_src\n',
+  }).html;
+  assert.doesNotMatch(quotedPage, /<script|celorga-html-previews/);
+  assert.doesNotMatch(pagePolicy(quotedPage), /script-src/, "pages without previews stay script-free");
+
   const chartSource = `#+TITLE: Published Dashboard
 * Dashboard
 #+name: growth_chart

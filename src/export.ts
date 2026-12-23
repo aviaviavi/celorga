@@ -1810,7 +1810,7 @@ function renderSrcBlock(node: SrcBlockNode, context: RenderContext): string {
     : escapeHtml(raw);
   const baseStyle = "padding: 0.9rem 1rem; border: 1px solid rgba(127,127,127,0.28); border-radius: 0.6rem; background: rgba(127,127,127,0.11); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace; font-size: 0.92rem; line-height: 1.28;";
   const pre = `<pre class="org2-src${languageClass}"${renderSourceAttributes(node, context)} style="${escapeAttr(baseStyle)}"><code${codeClassAttr}>${body}</code></pre>`;
-  if (context.profile === "app" && language === "html" && node.terminated) {
+  if (context.profile && language === "html" && node.terminated) {
     return renderHtmlPreview(raw, String(node.begin.afterKeywordRaw || ""), pre, renderSourceAttributes(node, context));
   }
   // Large audit payloads can dwarf the readable document. A closed native
@@ -1922,7 +1922,36 @@ const HTML_PREVIEW_SIZING_SCRIPT = `(() => {
 })();`;
 
 /**
- * An app-profile HTML block becomes a live preview: scripts run, and remote
+ * What a preview may load. A `srcdoc` frame also inherits the policy of the
+ * page around it, so a published page with previews has to allow the same.
+ */
+export const HTML_PREVIEW_CONTENT_POLICY = [
+  "script-src 'unsafe-inline' 'unsafe-eval' https: blob:",
+  "style-src 'unsafe-inline' https:",
+  "img-src data: blob: https:",
+  "font-src data: https:",
+  "media-src data: blob: https:",
+  "connect-src https:",
+  "worker-src blob:",
+].join("; ");
+
+/**
+ * Sizes auto-height previews in a standalone page. The app's web views have
+ * their own native version of this listener.
+ */
+export const HTML_PREVIEW_HOST_SCRIPT = `addEventListener("message", (event) => {
+  const data = event.data;
+  if (!data || data.type !== "${HTML_PREVIEW_SIZE_MESSAGE}" || !Number.isFinite(data.height)) return;
+  for (const frame of document.querySelectorAll('iframe[data-org2-autosize="true"]')) {
+    if (frame.contentWindow !== event.source) continue;
+    const chrome = frame.offsetHeight - frame.clientHeight;
+    frame.style.height = Math.min(${HTML_PREVIEW_MAX_HEIGHT}, Math.max(24, Math.ceil(data.height))) + chrome + "px";
+    break;
+  }
+});`;
+
+/**
+ * An app or published HTML block becomes a live preview: scripts run, and remote
  * HTTPS scripts, styles, images, fonts, and requests may load. Isolation comes
  * from the opaque-origin sandbox (no `allow-same-origin`), so the snippet cannot
  * read or script the surrounding document, its storage, or the host app. It
@@ -1936,13 +1965,7 @@ function renderHtmlPreview(raw: string, parameters: string, sourcePre: string, s
     "form-action 'none'",
     "frame-src 'none'",
     "object-src 'none'",
-    "script-src 'unsafe-inline' 'unsafe-eval' https: blob:",
-    "style-src 'unsafe-inline' https:",
-    "img-src data: blob: https:",
-    "font-src data: https:",
-    "media-src data: blob: https:",
-    "connect-src https:",
-    "worker-src blob:",
+    HTML_PREVIEW_CONTENT_POLICY,
   ].join("; ");
   const requested = Number(/(?:^|\s):height\s+(\d+)(?:px)?(?=\s|$)/i.exec(parameters)?.[1]);
   const fixedHeight = Number.isFinite(requested) && requested > 0

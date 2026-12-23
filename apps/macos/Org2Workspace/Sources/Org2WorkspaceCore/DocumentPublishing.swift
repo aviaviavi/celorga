@@ -2058,15 +2058,10 @@ public final class LocalDocumentPublicationHost: @unchecked Sendable {
         body: request.method == "HEAD" ? Data() : Data(revision.utf8)
       )
     }
-    let body: Data
-    if request.method == "HEAD" {
-      body = Data()
-    } else {
-      guard let persistedData = try? document.contentData() else {
-        return .error("This publication artifact is unavailable.", statusCode: 503)
-      }
-      body = persistedData
+    guard let content = try? document.contentData() else {
+      return .error("This publication artifact is unavailable.", statusCode: 503)
     }
+    let body = request.method == "HEAD" ? Data() : content
     let isHTML = document.mediaType == "text/html"
     return MobileRemoteHTTPResponse(
       statusCode: 200,
@@ -2074,7 +2069,8 @@ public final class LocalDocumentPublicationHost: @unchecked Sendable {
         "Content-Type": isHTML ? "text/html; charset=utf-8" : document.mediaType,
         "Content-Security-Policy": Self.contentSecurityPolicy(
           isHTML: isHTML,
-          isLive: document.revision != nil
+          isLive: document.revision != nil,
+          hasHTMLPreviews: isHTML && Self.hasHTMLPreviews(content)
         ),
         "Content-Disposition": "inline",
         "Referrer-Policy": "no-referrer",
@@ -2085,9 +2081,26 @@ public final class LocalDocumentPublicationHost: @unchecked Sendable {
     )
   }
 
-  static func contentSecurityPolicy(isHTML: Bool, isLive: Bool) -> String {
+  /// The publisher marks pages whose HTML blocks run as sandboxed previews.
+  /// Page text is escaped, so a document cannot forge this tag.
+  static func hasHTMLPreviews(_ content: Data) -> Bool {
+    content.prefix(16_384).range(
+      of: Data(#"<meta name="celorga-html-previews" content="live" />"#.utf8)
+    ) != nil
+  }
+
+  static func contentSecurityPolicy(
+    isHTML: Bool,
+    isLive: Bool,
+    hasHTMLPreviews: Bool = false
+  ) -> String {
     guard isHTML else {
       return "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'"
+    }
+    // Preview frames inherit this header, so it cannot be stricter than what
+    // they need. The page's own <meta> policy lists the allowed sources.
+    if hasHTMLPreviews && !isLive {
+      return "base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'"
     }
     // A live page may run only its pinned scripts: the poller and the guest
     // composer, which talk to this same origin. Every other publication

@@ -22,6 +22,10 @@ final class Org2PDFExporter: NSObject, WKNavigationDelegate {
     try await withCheckedThrowingContinuation { continuation in
       navigationContinuation = continuation
     }
+    if html.contains("data-org2-autosize=\"true\"") {
+      // Live HTML previews report their height just after the page loads.
+      try await Task.sleep(for: .milliseconds(500))
+    }
     let configuration = WKPDFConfiguration()
     let data = try await withCheckedThrowingContinuation { continuation in
       webView.createPDF(configuration: configuration) { result in
@@ -80,6 +84,7 @@ final class Org2PDFExporter: NSObject, WKNavigationDelegate {
       .org2-column-resizer,
       .org2-table-controls,
       .org2-table-sort-button,
+      .org2-html-source,
       .org2-large-source > summary {
         display: none !important;
       }
