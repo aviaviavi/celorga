@@ -6237,7 +6237,9 @@ enum OrgSyntaxHighlighter {
     collectRegex(regex: orgLinkRegex, kind: .link, text: text, into: &tokens)
     collectRegex(regex: markdownLinkRegex, kind: .link, text: text, into: &tokens)
     collectRegex(regex: urlRegex, kind: .link, text: text, into: &tokens)
-    collectRegex(regex: filePathRegex, kind: .link, text: text, into: &tokens)
+    for match in OrgFilePathScanner.matches(of: filePathRegex, in: text) {
+      append(match.range, kind: .link, lineOffset: 0, into: &tokens)
+    }
     collectRegex(regex: backtickCodeRegex, kind: .code, text: text, into: &tokens)
     collectRegex(regex: orgCodeRegex, kind: .code, text: text, into: &tokens)
     collectRegex(regex: emphasisRegex, kind: .emphasis, text: text, into: &tokens)

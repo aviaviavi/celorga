@@ -5766,7 +5766,7 @@ public struct AIChatFileReference: Identifiable, Hashable, Sendable {
     let pattern = #"(?<![A-Za-z0-9_./~-])((?:file:(?://)?)?(?:~|/|[A-Za-z0-9_.-]+/)[^\s\]\)"'`<>]*\.(?:org2?|md|csv|pdf))(?:(?::|#)[Ll]?(\d+)(?:-[Ll]?\d+)?)?"#
     guard let regex = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive) else { return [] }
     let nsText = text as NSString
-    let matches = regex.matches(in: text, range: NSRange(location: 0, length: nsText.length))
+    let matches = OrgFilePathScanner.matches(of: regex, in: text)
     var references: [AIChatFileReference] = []
     var seen = Set<String>()
 
@@ -6756,7 +6756,9 @@ public struct OrgEditableInlineLinkSet: Equatable, Sendable {
   ) {
     guard let regex = try? NSRegularExpression(pattern: pattern) else { return }
     let ns = raw as NSString
-    let matches = regex.matches(in: raw, range: NSRange(location: 0, length: ns.length))
+    let matches = kind == .fileReference
+      ? OrgFilePathScanner.matches(of: regex, in: raw)
+      : regex.matches(in: raw, range: NSRange(location: 0, length: ns.length))
     for match in matches {
       let rawRange = match.range(at: 0)
       guard rawRange.location != NSNotFound,
