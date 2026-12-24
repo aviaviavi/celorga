@@ -395,6 +395,78 @@ try {
   // Allow-list helpers reject oversized lists.
   assert.throws(() => bucketRestrictedAccess(Array.from({ length: 120 }, (_, i) => `person${i}@example-organization.com`)), /longer than 1800 bytes/);
   assert.throws(() => bucketRestrictedAccess([","]), /at least one/);
+
+  // `--to public-link` publishes with the Celorga app's bucket, key, and link
+  // list (here a fixture standing in for its preferences and Keychain), so an
+  // agent needs no endpoint, key, or object ID.
+  {
+    const stateFile = path.join(fixtureRoot, "app-state.json");
+    const b64 = (value) => Buffer.from(JSON.stringify(value)).toString("base64");
+    const configuration = { endpoint, bucket: "test-bucket", region: "auto", publicBaseURL: publicBaseUrl, keyPrefix: "p/", supportsRestrictedLinks: false };
+    const otherLink = {
+      id: "o".repeat(32), title: "Other", url: `${publicBaseUrl}/p/${"o".repeat(32)}/index.html`, mediaType: "text/html",
+      sourcePath: "/elsewhere/other.org", formatRawValue: "html", stableKey: "/elsewhere/other.org\nscope:document\nformat:html",
+      targetIdentity: `${endpoint}\ntest-bucket\np/`, bucketName: "test-bucket", createdAt: 1, updatedAt: 1,
+    };
+    fs.writeFileSync(stateFile, JSON.stringify({ defaults: { "org.celorga.public-bucket.publications": b64([otherLink]) }, keychain: {} }));
+    const appEnv = { CELORGA_APP_STATE_FIXTURE: stateFile };
+    const appArgs = ["publish", "document", "--file", sourcePath, "--to", "public-link", "--format", "json"];
+
+    const unconfigured = await runCli(appArgs, appEnv);
+    assert.notEqual(unconfigured.status, 0);
+    assert.match(unconfigured.stderr, /No public bucket is set up in the Celorga app/);
+
+    const state = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+    state.defaults["org.celorga.public-bucket.configuration"] = b64(configuration);
+    fs.writeFileSync(stateFile, JSON.stringify(state));
+    const requestCount = requests.length;
+    const appPreview = await runCli(appArgs, appEnv);
+    assert.equal(appPreview.status, 0, appPreview.stderr);
+    const appPreviewDestination = JSON.parse(appPreview.stdout).destination;
+    assert.equal(appPreviewDestination.action, "create");
+    assert.equal(appPreviewDestination.bucket, "test-bucket");
+    assert.match(appPreviewDestination.appSettings, /first link/);
+    assert.equal(requests.length, requestCount, "a preview contacts nothing");
+
+    const noKey = await runCli([...appArgs, "--apply"], appEnv);
+    assert.notEqual(noKey.status, 0);
+    assert.match(noKey.stderr, /no access key for its public bucket/);
+
+    state.keychain["Org2Workspace.PublicBucket/s3-access-key"] = JSON.stringify({ accessKeyID: "AKIDTESTONLY", secretAccessKey: "secret-test-only" });
+    fs.writeFileSync(stateFile, JSON.stringify(state));
+    const appPublished = await runCli([...appArgs, "--apply"], appEnv);
+    assert.equal(appPublished.status, 0, appPublished.stderr);
+    const appResult = JSON.parse(appPublished.stdout).destination;
+    assert.equal(appResult.action, "create");
+    assert.equal(appResult.recordedInApp, true);
+    assert.doesNotMatch(appPublished.stdout + appPublished.stderr, /secret-test-only/);
+    const recorded = JSON.parse(Buffer.from(JSON.parse(fs.readFileSync(stateFile, "utf8")).defaults["org.celorga.public-bucket.publications"], "base64").toString("utf8"));
+    assert.deepEqual(recorded.map((link) => link.id), [appResult.objectId, otherLink.id], "the new link is listed first and others are kept");
+    assert.equal(recorded[0].stableKey, `${sourcePath}\nscope:document\nformat:html`);
+    assert.equal(recorded[0].targetIdentity, `${endpoint}\ntest-bucket\np/`);
+    assert.equal(recorded[0].formatRawValue, "html");
+    assert.equal(recorded[0].allowList, null);
+    assert.equal(typeof recorded[0].createdAt, "number");
+
+    // Publishing again updates the same link in place, as the app would.
+    const appAgainPreview = JSON.parse((await runCli(appArgs, appEnv)).stdout).destination;
+    assert.equal(appAgainPreview.action, "replace");
+    assert.equal(appAgainPreview.objectId, appResult.objectId);
+    const appAgain = await runCli([...appArgs, "--apply"], appEnv);
+    assert.equal(appAgain.status, 0, appAgain.stderr);
+    const againResult = JSON.parse(appAgain.stdout).destination;
+    assert.equal(againResult.action, "replace");
+    assert.equal(againResult.objectId, appResult.objectId);
+    const relisted = JSON.parse(Buffer.from(JSON.parse(fs.readFileSync(stateFile, "utf8")).defaults["org.celorga.public-bucket.publications"], "base64").toString("utf8"));
+    assert.equal(relisted.length, 2);
+    assert.equal(relisted[0].createdAt, recorded[0].createdAt);
+    assert.ok(relisted[0].updatedAt >= recorded[0].updatedAt);
+
+    // Command-line options still win, and --app does not apply to local destinations.
+    const webApp = await runCli(["publish", "document", "--file", sourcePath, "--to", "web", "--out-dir", path.join(fixtureRoot, "web"), "--app"], appEnv);
+    assert.notEqual(webApp.status, 0);
+    assert.match(webApp.stderr, /--app applies to public links/);
+  }
 } finally {
   server.close();
   gateServer.close();

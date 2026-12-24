@@ -277,11 +277,20 @@ export function readSlidesPptxBinding(sourceText: string, line?: number): Slides
 
 /** Records the Slides file in the document's (or heading's) property drawer, updating existing keys in place. */
 export function recordSlidesPptxBinding(sourceText: string, binding: SlidesPptxBinding, line?: number): string {
+  return recordDrawerProperties(
+    sourceText,
+    (Object.entries(BINDING_KEYS) as Array<[keyof SlidesPptxBinding, string]>).map(([field, key]) => [key, binding[field]]),
+    line,
+  );
+}
+
+/** Sets non-empty values in the document's (or heading's) property drawer, updating existing keys in place. */
+function recordDrawerProperties(sourceText: string, entries: Array<readonly [string, string | undefined]>, line?: number): string {
   const lineEnding = sourceText.includes("\r\n") ? "\r\n" : "\n";
   const target = drawerTarget(sourceText.replace(/\r\n?/g, "\n"), line);
   const { lines } = target;
-  const values = (Object.entries(BINDING_KEYS) as Array<[keyof SlidesPptxBinding, string]>)
-    .map(([field, key]) => [key, String(binding[field] ?? "").replace(/[\r\n]+/g, " ").trim()] as const)
+  const values = entries
+    .map(([key, value]) => [key, String(value ?? "").replace(/[\r\n]+/g, " ").trim()] as const)
     .filter(([, value]) => value !== "");
   if (target.headingIndex !== undefined) {
     for (const [key, value] of values) upsertHeadlinePropertyInLines(lines, target.headingIndex, key, value);
@@ -310,6 +319,66 @@ export function recordSlidesPptxBinding(sourceText: string, binding: SlidesPptxB
     }
   }
   return lines.join(lineEnding);
+}
+
+/**
+ * The Drive file a Google destination last published from this document or
+ * heading, in the same properties the Celorga app reads and writes
+ * (ORG2_PUBLISH_GOOGLE_DOCS_FILE_ID and so on).
+ */
+export type DrivePublicationBinding = {
+  fileId?: string;
+  url?: string;
+  version?: string;
+  publishedAt?: string;
+  account?: string;
+  oauthClient?: string;
+};
+
+export const GOOGLE_DRIVE_PROPERTY_STEMS = {
+  "google-docs": "ORG2_PUBLISH_GOOGLE_DOCS",
+  "google-slides": GOOGLE_SLIDES_PROPERTY_STEM,
+  "google-sheets": "ORG2_PUBLISH_GOOGLE_SHEETS",
+  "google-drive-pdf": "ORG2_PUBLISH_GOOGLE_DRIVE_PDF",
+} as const;
+
+const DRIVE_BINDING_SUFFIXES: Record<keyof DrivePublicationBinding, string> = {
+  fileId: "FILE_ID",
+  url: "URL",
+  version: "VERSION",
+  publishedAt: "PUBLISHED_AT",
+  account: "ACCOUNT",
+  oauthClient: "OAUTH_CLIENT",
+};
+
+export function readDrivePublicationBinding(
+  sourceText: string,
+  destination: keyof typeof GOOGLE_DRIVE_PROPERTY_STEMS,
+  line?: number,
+): DrivePublicationBinding {
+  const target = drawerTarget(sourceText.replace(/\r\n?/g, "\n"), line);
+  const stem = GOOGLE_DRIVE_PROPERTY_STEMS[destination];
+  const binding: DrivePublicationBinding = {};
+  for (const [field, suffix] of Object.entries(DRIVE_BINDING_SUFFIXES) as Array<[keyof DrivePublicationBinding, string]>) {
+    const value = drawerValue(target, `${stem}_${suffix}`);
+    if (value) binding[field] = value;
+  }
+  return binding;
+}
+
+export function recordDrivePublicationBinding(
+  sourceText: string,
+  destination: keyof typeof GOOGLE_DRIVE_PROPERTY_STEMS,
+  binding: DrivePublicationBinding,
+  line?: number,
+): string {
+  const stem = GOOGLE_DRIVE_PROPERTY_STEMS[destination];
+  return recordDrawerProperties(
+    sourceText,
+    (Object.entries(DRIVE_BINDING_SUFFIXES) as Array<[keyof DrivePublicationBinding, string]>)
+      .map(([field, suffix]) => [`${stem}_${suffix}`, binding[field]]),
+    line,
+  );
 }
 
 // ---------------------------------------------------------------- Google Drive

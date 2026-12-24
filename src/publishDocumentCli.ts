@@ -43,11 +43,28 @@ import {
 } from "./publishBucket.js";
 import { BUCKET_GATE_DEPLOY_USAGE, runPublishBucketDeployGate } from "./bucketGateDeploy.js";
 import {
+  appGoogleAccessToken,
+  appPublicationStableKey,
+  appPublicBucketDisplayName,
+  appPublicBucketIdentity,
+  chooseAppGoogleCredential,
+  dateToAppleDate,
+  readAppGoogleCredentials,
+  readAppPublicBucketConfiguration,
+  readAppPublicBucketCredentials,
+  readAppPublicLinks,
+  writeAppPublicLinks,
+  type AppGoogleCredential,
+  type AppPublicBucketConfiguration,
+} from "./appPublishSettings.js";
+import {
   PPTX_MEDIA_TYPE,
   checkSlidesPptxTarget,
   inspectPptx,
   publishPptxToGoogleSlides,
+  readDrivePublicationBinding,
   readSlidesPptxBinding,
+  recordDrivePublicationBinding,
   recordSlidesPptxBinding,
   type SlidesCommentLanding,
   type SlidesPptxRemoteState,
@@ -75,8 +92,18 @@ type PublishDocumentArguments = {
   configPath?: string;
   allowIndexing: boolean;
   replaceExisting: boolean;
+  /** Use the Celorga app's publishing setup on this Mac (`--app`). */
+  useApp: boolean;
+  googleAccount?: string;
   apply: boolean;
   format: OutputFormat;
+};
+
+/** What `--app` filled in, reported in the result and used after publishing. */
+type AppResolution = {
+  bucket?: { configuration: AppPublicBucketConfiguration; stableKey: string; existingLinkId?: string; format: string };
+  google?: { credential?: AppGoogleCredential; documentIdSource?: string };
+  credentials?: BucketCredentials;
 };
 
 type BucketArguments = {
@@ -183,9 +210,19 @@ function usage(exitCode: number): never {
   celorga publish document --file FILE --to google-sheets [--folder-id ID] [--line N] [--apply] [--format text|json]
   celorga publish document --file FILE --to google-drive-pdf --pdf-file FILE.pdf [--folder-id ID] [--line N] [--apply] [--format text|json]
   celorga publish document --file FILE --to google-docs|google-slides|google-sheets --document-id ID [--if-version VERSION] --replace-existing [--apply] [--format text|json]
+  celorga publish document --file FILE --to public-link [--pdf-file FILE.pdf] [--allow EMAIL|@DOMAIN ... | --public] [--line N] [--apply] [--format text|json]
+  celorga publish document --file FILE --to google-docs|google-slides|google-sheets|google-drive-pdf --app [--google-account EMAIL] [--line N] [--apply] [--format text|json]
 ${BUCKET_USAGE}
 
 Publishes a disclosure-safe document or subtree. Commands preview by default.
+--app (implied by --to public-link) publishes the way the Celorga app's
+publish sheet does on this Mac, with nothing else to supply: a public link
+uses the app's bucket and access key and updates the link the document
+already has, and the app lists it; a Google destination uses the app's
+connected Google account (the one that published the file, or
+--google-account) and updates the Drive file recorded in the note, then
+records it there for the app's Google Drive badge. Secrets come from macOS
+Keychain, which may ask once to allow access, and are never printed.
 Google credentials are read from ORG2_GOOGLE_DRIVE_ACCESS_TOKEN (or the
 environment variable named by --access-token-env), never from an argument.
 Bucket destinations are S3-compatible storage you own, such as Cloudflare R2
@@ -235,6 +272,8 @@ function parseArguments(args: string[]): PublishDocumentArguments {
   let configPath: string | undefined;
   let allowIndexing = false;
   let replaceExisting = false;
+  let useApp = false;
+  let googleAccount: string | undefined;
   let apply = false;
   let format: OutputFormat = "text";
 
@@ -251,10 +290,12 @@ function parseArguments(args: string[]): PublishDocumentArguments {
     else if (argument === "--title") title = requiredValue(args, index++, argument);
     else if (argument === "--to") {
       const value = requiredValue(args, index++, argument);
-      if (!["web", "beamer-pdf", "bucket", "google-docs", "google-slides", "google-sheets", "google-drive-pdf"].includes(value)) {
-        throw new Error("--to must be web, beamer-pdf, bucket, google-docs, google-slides, google-sheets, or google-drive-pdf");
+      if (!["web", "beamer-pdf", "bucket", "public-link", "google-docs", "google-slides", "google-sheets", "google-drive-pdf"].includes(value)) {
+        throw new Error("--to must be web, beamer-pdf, bucket, public-link, google-docs, google-slides, google-sheets, or google-drive-pdf");
       }
-      destination = value as PublishDestination;
+      // A public link is the app's name for its configured bucket.
+      if (value === "public-link") useApp = true;
+      destination = (value === "public-link" ? "bucket" : value) as PublishDestination;
     } else if (argument === "--out-dir") outDir = requiredValue(args, index++, argument);
     else if (argument === "--out-file") outFile = requiredValue(args, index++, argument);
     else if (argument === "--pdf-file") pdfFile = requiredValue(args, index++, argument);
@@ -268,6 +309,8 @@ function parseArguments(args: string[]): PublishDocumentArguments {
     else if (argument === "--config") configPath = requiredValue(args, index++, argument);
     else if (argument === "--allow-indexing") allowIndexing = true;
     else if (argument === "--replace-existing") replaceExisting = true;
+    else if (argument === "--app") useApp = true;
+    else if (argument === "--google-account") googleAccount = requiredValue(args, index++, argument);
     else if (argument === "--apply") apply = true;
     else if (argument === "--json") format = "json";
     else if (argument === "--format") {
@@ -286,13 +329,21 @@ function parseArguments(args: string[]): PublishDocumentArguments {
   if (pptxFile && destination !== "google-slides") throw new Error("--pptx-file only applies to --to google-slides");
   if (discardSlidesEdits && !pptxFile) throw new Error("--discard-slides-edits requires --pptx-file");
   if (keepComments && !pptxFile) throw new Error("--keep-comments requires --pptx-file");
+  if (useApp && (destination === "web" || destination === "beamer-pdf")) {
+    throw new Error("--app applies to public links (--to public-link) and Google destinations");
+  }
+  if (googleAccount && (destination === "web" || destination === "beamer-pdf" || destination === "bucket")) {
+    throw new Error("--google-account only applies to Google destinations");
+  }
+  if (googleAccount && !useApp) throw new Error("--google-account requires --app");
   if (destination === "bucket") {
     if (outDir || outFile) throw new Error("--out-dir and --out-file do not apply to --to bucket");
     if (documentId || folderId || expectedVersion) throw new Error("Google Drive options require a Google destination");
     if (bucket.objectId && !replaceExisting) throw new Error("updating --object-id requires --replace-existing");
     if (!bucket.objectId && replaceExisting) throw new Error("--replace-existing requires --object-id for bucket publishing");
-    if (!bucket.objectId && bucket.makePublic) throw new Error("--public only applies when replacing a link; new links are public unless --allow is given");
-    bucketTarget(bucket);
+    // With --app the link this document already has is found after parsing.
+    if (!useApp && !bucket.objectId && bucket.makePublic) throw new Error("--public only applies when replacing a link; new links are public unless --allow is given");
+    if (!useApp) bucketTarget(bucket);
     requestedBucketAccess(bucket);
   } else if (destination === "web") {
     if (!outDir) throw new Error("web publishing requires --out-dir DIR");
@@ -337,9 +388,137 @@ function parseArguments(args: string[]): PublishDocumentArguments {
     ...(configPath !== undefined ? { configPath } : {}),
     allowIndexing,
     replaceExisting,
+    useApp,
+    ...(googleAccount !== undefined ? { googleAccount } : {}),
     apply,
     format,
   };
+}
+
+/**
+ * `--app`: fills in what the Celorga app's publish sheet would use. A public
+ * link takes the app's bucket and access key and updates the link this
+ * document already has; a Google destination takes the app's Google account
+ * and updates the Drive file recorded in the note. Options given on the
+ * command line win. Secrets are read only when applying (or for a Slides
+ * deck's read-only checks).
+ */
+async function resolveAppSettings(
+  arguments_: PublishDocumentArguments,
+  prepared: ReturnType<typeof prepare>,
+): Promise<AppResolution> {
+  if (!arguments_.useApp) return {};
+  if (arguments_.destination === "bucket") {
+    const bucket = arguments_.bucket ?? (arguments_.bucket = newBucketArguments());
+    const configuration = readAppPublicBucketConfiguration();
+    if (!configuration) {
+      throw new Error("No public bucket is set up in the Celorga app on this Mac. Set one up in Settings → Sharing → Public Links.");
+    }
+    bucket.endpoint ??= configuration.endpoint;
+    if (bucket.bucket === undefined && configuration.bucket) bucket.bucket = configuration.bucket;
+    bucket.region ??= configuration.region;
+    bucket.publicBaseUrl ??= configuration.publicBaseURL;
+    bucket.keyPrefix ??= configuration.keyPrefix;
+    bucketTarget(bucket);
+    const formats = arguments_.pdfFile ? ["pdf", "beamerSlides"] : ["html"];
+    const identity = appPublicBucketIdentity(configuration);
+    const links = readAppPublicLinks();
+    let existingLinkId: string | undefined;
+    let format = formats[0]!;
+    for (const candidate of formats) {
+      const key = appPublicationStableKey(prepared.file, arguments_.line, candidate);
+      const link = links.find((entry) => entry.stableKey === key && entry.targetIdentity === identity);
+      if (link) {
+        existingLinkId = link.id;
+        format = candidate;
+        break;
+      }
+    }
+    if (!bucket.objectId && existingLinkId) {
+      bucket.objectId = existingLinkId;
+      arguments_.replaceExisting = true;
+    }
+    if (!bucket.objectId && bucket.makePublic) {
+      throw new Error("--public only applies when replacing a link; this document has no public link yet, and new links are public unless --allow is given");
+    }
+    const credentials = arguments_.apply ? appBucketCredentials(bucket) : undefined;
+    return {
+      bucket: {
+        configuration,
+        stableKey: appPublicationStableKey(prepared.file, arguments_.line, format),
+        ...(existingLinkId ? { existingLinkId } : {}),
+        format,
+      },
+      ...(credentials ? { credentials } : {}),
+    };
+  }
+  if (arguments_.destination === "web" || arguments_.destination === "beamer-pdf") return {};
+  const binding = readDrivePublicationBinding(fs.readFileSync(prepared.file, "utf8"), arguments_.destination, arguments_.line);
+  let documentIdSource: string | undefined;
+  if (!arguments_.pptxFile && !arguments_.documentId && binding.fileId) {
+    if (arguments_.folderId) {
+      throw new Error(`--folder-id only applies to a new file; this note already records ${binding.fileId}`);
+    }
+    arguments_.documentId = binding.fileId;
+    arguments_.replaceExisting = true;
+    if (!arguments_.expectedVersion && binding.version) arguments_.expectedVersion = binding.version;
+    documentIdSource = "recorded in the note";
+  }
+  const needsToken = arguments_.apply || Boolean(arguments_.pptxFile);
+  let credential: AppGoogleCredential | undefined;
+  if (needsToken && !String(brandEnv(arguments_.accessTokenEnv) || "").trim()) {
+    credential = chooseAppGoogleCredential(readAppGoogleCredentials(), {
+      account: arguments_.googleAccount,
+      publishedBy: binding.account,
+    });
+    process.env[arguments_.accessTokenEnv] = await appGoogleAccessToken(credential);
+    if (binding.oauthClient && binding.oauthClient !== credential.clientID) {
+      prepared.publication.warnings.push(
+        "this file was published with a different Google OAuth client; Drive may refuse the update until it is published from that client",
+      );
+    }
+  }
+  return { google: { ...(credential ? { credential } : {}), ...(documentIdSource ? { documentIdSource } : {}) } };
+}
+
+function appBucketCredentials(bucket: BucketArguments): BucketCredentials {
+  if (brandEnv(bucket.accessKeyEnv) && brandEnv(bucket.secretKeyEnv)) return bucketCredentials(bucket);
+  const credentials = readAppPublicBucketCredentials();
+  if (!credentials) {
+    throw new Error("The Celorga app on this Mac has no access key for its public bucket. Enter it in Settings → Sharing → Public Links.");
+  }
+  return credentials;
+}
+
+/** Adds or updates the link in the app's list, so the app shows it and updates it in place. */
+function recordAppPublicLink(
+  resolution: NonNullable<AppResolution["bucket"]>,
+  prepared: ReturnType<typeof prepare>,
+  destination: Record<string, unknown>,
+): void {
+  const objectId = String(destination.objectId || "");
+  const url = String(destination.url || "");
+  if (!objectId || !url) return;
+  const links = readAppPublicLinks();
+  const existing = links.find((entry) => entry.id === objectId);
+  const now = dateToAppleDate(new Date());
+  const access = destination.access as BucketAccess | undefined;
+  const link = {
+    ...(existing ?? {}),
+    id: objectId,
+    title: prepared.publication.manifest.title,
+    url,
+    mediaType: String(destination.mediaType || "text/html"),
+    sourcePath: prepared.file,
+    formatRawValue: resolution.format,
+    stableKey: resolution.stableKey,
+    targetIdentity: appPublicBucketIdentity(resolution.configuration),
+    bucketName: appPublicBucketDisplayName(resolution.configuration),
+    createdAt: existing?.createdAt ?? now,
+    updatedAt: now,
+    allowList: access?.kind === "restricted" ? access.allow : null,
+  };
+  writeAppPublicLinks([link, ...links.filter((entry) => entry.id !== objectId)]);
 }
 
 function prepare(arguments_: PublishDocumentArguments): { publication: PreparedPublishedDocument; file: string; configPath?: string } {
@@ -545,6 +724,7 @@ export async function runPublishDocumentCommand(args: string[]): Promise<boolean
   if (args.includes("--help") || args.includes("-h")) usage(0);
   const arguments_ = parseArguments(args);
   const prepared = prepare(arguments_);
+  const app = await resolveAppSettings(arguments_, prepared);
 
   let destination: Record<string, unknown>;
   if (arguments_.destination === "bucket") {
@@ -557,12 +737,16 @@ export async function runPublishDocumentCommand(args: string[]): Promise<boolean
     if (arguments_.apply) {
       destination = await publishArtifactToBucket({
         target,
-        credentials: bucketCredentials(bucket),
+        credentials: app.credentials ?? bucketCredentials(bucket),
         objectId: bucket.objectId,
         body,
         mediaType,
         access,
       });
+      if (app.bucket) {
+        recordAppPublicLink(app.bucket, prepared, destination);
+        destination = { ...destination, recordedInApp: true };
+      }
     } else {
       const key = bucket.objectId ? bucketObjectKey(target, bucket.objectId, mediaType) : undefined;
       destination = {
@@ -583,6 +767,9 @@ export async function runPublishDocumentCommand(args: string[]): Promise<boolean
             : { kind: "public", description: "anyone with the unguessable link; revoke by deleting the object" },
         ...(access?.kind === "restricted"
           ? { requiresGate: "a Celorga gate must answer at the public base URL; checked before upload when applying" }
+          : {}),
+        ...(app.bucket
+          ? { appSettings: app.bucket.existingLinkId ? "the Celorga app's bucket; updates this document's existing link" : "the Celorga app's bucket; creates this document's first link" }
           : {}),
       };
     }
@@ -639,7 +826,7 @@ export async function runPublishDocumentCommand(args: string[]): Promise<boolean
     if (arguments_.apply) {
       const accessToken = String(brandEnv(arguments_.accessTokenEnv) || "").trim();
       if (!accessToken) throw new Error(`${googleDestinationLabel(arguments_.destination)} publishing requires ${arguments_.accessTokenEnv} in the environment`);
-      destination = await publishToGoogleWorkspace(prepared.publication, arguments_.destination, {
+      const published = await publishToGoogleWorkspace(prepared.publication, arguments_.destination, {
         accessToken,
         ...(arguments_.pdfFile ? { pdfBytes: fs.readFileSync(path.resolve(arguments_.pdfFile)) } : {}),
         ...(arguments_.documentId ? { documentId: arguments_.documentId } : {}),
@@ -647,6 +834,22 @@ export async function runPublishDocumentCommand(args: string[]): Promise<boolean
         ...(arguments_.expectedVersion ? { expectedVersion: arguments_.expectedVersion } : {}),
         replaceExisting: arguments_.replaceExisting,
       });
+      destination = published as unknown as Record<string, unknown>;
+      if (arguments_.useApp) {
+        // Record the file the way the app does, so the app's Google Drive
+        // badge and the next `--app` publish update it in place.
+        const current = fs.readFileSync(prepared.file, "utf8");
+        const credential = app.google?.credential;
+        atomicWriteBuffer(prepared.file, Buffer.from(recordDrivePublicationBinding(current, arguments_.destination, {
+          fileId: published.fileId,
+          url: published.webViewLink,
+          ...(published.version ? { version: published.version } : {}),
+          publishedAt: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
+          ...(credential?.accountEmail ? { account: credential.accountEmail } : {}),
+          ...(credential?.clientID ? { oauthClient: credential.clientID } : {}),
+        }, arguments_.line), "utf8"));
+        destination = { ...destination, recordedIn: prepared.file };
+      }
     } else {
       const upload = arguments_.destination === "google-drive-pdf" && !arguments_.pdfFile
         ? undefined
@@ -674,7 +877,9 @@ export async function runPublishDocumentCommand(args: string[]): Promise<boolean
         sharing: "Google Drive permissions are inherited and are not changed by this command",
         updateGuards: "the target must have no comments and its current ETag must still match when replacement begins",
         ...(arguments_.documentId ? { documentId: arguments_.documentId, expectedVersion: arguments_.expectedVersion } : {}),
+        ...(app.google?.documentIdSource ? { documentIdSource: app.google.documentIdSource } : {}),
         ...(arguments_.folderId ? { folderId: arguments_.folderId } : {}),
+        ...(arguments_.useApp ? { appSettings: "the Celorga app's Google account; the token is read when applying" } : {}),
       };
     }
   }

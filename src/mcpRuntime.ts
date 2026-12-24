@@ -3,7 +3,8 @@ import { continueWorkspaceOffer, coordinateWorkspace } from "./workspaceCoordina
 import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { buildAgentContextPayload, type AgentAction, type AgentInclude } from "./agentContext.js";
 import { listAgentRuns, loadAgentRunSnapshot, saveAgentRun, transitionAgentRun } from "./agentRun.js";
 import { instantiateWorkflow, listWorkflows, loadWorkflow } from "./agentWorkflow.js";
@@ -356,6 +357,61 @@ const readOnlyAnnotations = {
   openWorldHint: false,
 };
 
+const MCP_PUBLISH_DESTINATIONS = ["public-link", "google-docs", "google-slides", "google-sheets", "google-drive-pdf"] as const;
+
+const publishAnnotations = {
+  readOnlyHint: false,
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: true,
+};
+
+/** A corpus-relative path inside the corpus, or an error. */
+function corpusFileArgument(root: string, value: unknown, name: string, check: (file: string) => boolean): string {
+  const relative = requiredString(value, name);
+  const lexicalRoot = path.resolve(root);
+  const file = path.resolve(lexicalRoot, relative);
+  const inside = path.relative(lexicalRoot, file);
+  if (!inside || inside.startsWith("..") || path.isAbsolute(inside) || !check(file) || !fs.existsSync(file)) {
+    throw new Error(`${name} must be an existing file inside the corpus`);
+  }
+  return file;
+}
+
+/** Runs `celorga publish document … --app --format json` for org2_publish_document. */
+async function publishDocumentTool(root: string, args: JsonObject): Promise<unknown> {
+  const to = requiredString(args.to, "to");
+  if (!(MCP_PUBLISH_DESTINATIONS as readonly string[]).includes(to)) throw new Error(`to must be one of ${MCP_PUBLISH_DESTINATIONS.join(", ")}`);
+  const file = corpusFileArgument(root, args.file, "file", (candidate) => isOrgLikeFileName(path.basename(candidate), false));
+  const cliArgs = ["publish", "document", "--file", file, "--to", to, "--format", "json"];
+  if (to !== "public-link") cliArgs.push("--app");
+  if (args.line !== undefined) {
+    if (!Number.isInteger(args.line) || Number(args.line) < 1) throw new Error("line must be a positive integer");
+    cliArgs.push("--line", String(args.line));
+  }
+  if (args.pdfFile !== undefined) {
+    cliArgs.push("--pdf-file", corpusFileArgument(root, args.pdfFile, "pdfFile", (candidate) => candidate.toLowerCase().endsWith(".pdf")));
+  }
+  const account = optionalString(args.googleAccount, "googleAccount");
+  if (account) cliArgs.push("--google-account", account);
+  for (const entry of stringArray(args.allow, "allow") ?? []) cliArgs.push("--allow", entry);
+  if (args.makePublic === true) cliArgs.push("--public");
+  if (args.apply === true) cliArgs.push("--apply");
+  const cli = fileURLToPath(new URL("./cli.js", import.meta.url));
+  const { status, stdout, stderr } = await new Promise<{ status: number | null; stdout: string; stderr: string }>((resolve, reject) => {
+    const child = spawn(process.execPath, [cli, ...cliArgs], { cwd: root, env: process.env });
+    let out = "";
+    let err = "";
+    const timer = setTimeout(() => child.kill("SIGTERM"), 10 * 60_000);
+    child.stdout.setEncoding("utf8").on("data", (chunk: string) => { out += chunk; });
+    child.stderr.setEncoding("utf8").on("data", (chunk: string) => { err += chunk; });
+    child.on("error", reject);
+    child.on("close", (code) => { clearTimeout(timer); resolve({ status: code, stdout: out, stderr: err }); });
+  });
+  if (status !== 0 && status !== 2) throw new Error(stderr.trim().replace(/^Error:\s*/, "") || `celorga publish document exited with ${status}`);
+  return JSON.parse(stdout);
+}
+
 const writeAnnotations = {
   readOnlyHint: false,
   destructiveHint: false,
@@ -416,6 +472,7 @@ function legacyMcpTools(readOnly: boolean) {
     { name: "org2_thread_post", description: "Post an attributed background message to an existing Celorga AI chat. It is context only unless requestTurn names agents (destination IDs or @mentions) that should each take a turn in response. In a single-agent chat the requested agents join that same chat", inputSchema: { type: "object", required: ["threadId", "message", "author"], properties: { threadId: { type: "string" }, message: { type: "string" }, author: { type: "string" }, agentRef: { type: "string" }, source: { type: "string" }, idempotencyKey: { type: "string" }, requestTurn: { type: "array", items: { type: "string" }, maxItems: 8 } } }, annotations: writeAnnotations },
     { name: "org2_secret_request", description: "Ask the person for a credential through Celorga's secure entry sheet instead of chat. The app seals the value with GPG into the corpus secrets file; this tool never returns it. Check with secret_status, then run commands with `celorga secret exec NAME -- COMMAND`", inputSchema: { type: "object", required: ["name", "reason", "author"], properties: { name: { type: "string" }, reason: { type: "string" }, author: { type: "string" }, agentRef: { type: "string" }, threadId: { type: "string" }, recipients: { type: "array", items: { type: "string" } }, recipientFiles: { type: "array", items: { type: "string" } }, idempotencyKey: { type: "string" } } }, annotations: writeAnnotations },
     { name: "org2_secret_status", description: "Report whether a secret request is pending, fulfilled, or declined. Never returns the value", inputSchema: { type: "object", required: ["requestId"], properties: { requestId: { type: "string" } } }, annotations: readOnlyAnnotations },
+    { name: "org2_publish_document", description: "Publish a corpus document or subtree the way the Celorga app's publish sheet does on this Mac: a public link in the app's bucket, or a Google Doc, Slides deck, Sheet, or Drive PDF with the app's Google account. Republishing updates the existing link or Drive file in place. Previews unless apply is true; publishing is visible outside the corpus, so apply only when the user asked to publish", inputSchema: { type: "object", required: ["file", "to"], properties: { file: { type: "string", description: "Corpus-relative .org file" }, to: { type: "string", enum: [...MCP_PUBLISH_DESTINATIONS] }, line: { type: "integer", minimum: 1, description: "Publish only the subtree at this line" }, pdfFile: { type: "string", description: "Corpus-relative PDF to upload (google-drive-pdf, or a PDF public link)" }, googleAccount: { type: "string" }, allow: { type: "array", items: { type: "string" }, description: "Restrict a public link to these emails or @domains" }, makePublic: { type: "boolean", description: "Make a restricted public link open to anyone with it" }, apply: { type: "boolean", default: false } } }, annotations: publishAnnotations },
   ];
 }
 
@@ -467,7 +524,7 @@ async function handle(root: string, request: JsonRpcRequest, options: McpServerO
       const resolved = resolveAgentProfile(root, requiredString(args.runtime, "runtime"), requiredString(args.runtimeAgentId, "runtimeAgentId"));
       return result(toolResult(resolved));
     }
-    if (readOnly && ["org2_run_create", "org2_run_transition", "org2_thread_list", "org2_thread_create", "org2_thread_send", "org2_thread_post", "org2_workspace_coordinate", "org2_workspace_continue", "org2_secret_request", "org2_secret_status"].includes(String(name))) {
+    if (readOnly && ["org2_run_create", "org2_run_transition", "org2_thread_list", "org2_thread_create", "org2_thread_send", "org2_thread_post", "org2_workspace_coordinate", "org2_workspace_continue", "org2_secret_request", "org2_secret_status", "org2_publish_document"].includes(String(name))) {
       throw new Error("tool is unavailable on the read-only MCP endpoint");
     }
     if (name === "org2_workspace_coordinate" || name === "org2_workspace_continue") {
@@ -549,6 +606,10 @@ async function handle(root: string, request: JsonRpcRequest, options: McpServerO
         apply: true,
       });
       return result({ content: [{ type: "text", text: JSON.stringify(queued, null, 2) }] });
+    }
+    if (name === "org2_publish_document") {
+      const published = await publishDocumentTool(root, args);
+      return result({ content: [{ type: "text", text: JSON.stringify(published, null, 2) }], structuredContent: published });
     }
     if (name === "org2_secret_status") {
       return result({ content: [{ type: "text", text: JSON.stringify(secretRequestStatus(root, requiredString(args.requestId, "requestId")), null, 2) }] });
