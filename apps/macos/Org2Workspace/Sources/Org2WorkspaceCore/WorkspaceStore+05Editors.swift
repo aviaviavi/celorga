@@ -461,7 +461,8 @@ extension WorkspaceStore {
   /// linked artifact in place with the account that published it, without
   /// opening the publisher. Ask first if the saved connection is unavailable.
   public func updateGoogleDrivePublication(_ binding: GoogleDrivePublicationBinding) async {
-    guard updatingGoogleDrivePublicationID == nil, !isPublishingDocument else { return }
+    guard updatingGoogleDrivePublicationID == nil, updatingPublicBucketPublicationID == nil,
+          !isPublishingDocument else { return }
     let credentials = GoogleDriveOAuthCredentialKeychain.readCredentials()
     guard let credential = GoogleDriveAccountPreferences.automaticUpdateCredential(
       for: binding, among: credentials
@@ -556,6 +557,42 @@ extension WorkspaceStore {
 
   public func reloadPublicBucketPublications() {
     publicBucketPublications = PublicBucketPublicationList.load(defaults: defaults)
+  }
+
+  /// Public links in the configured bucket that publish the open document,
+  /// newest first. Each can be updated in place with one click.
+  public var currentDocumentPublicLinks: [PublicBucketPublication] {
+    guard let sourceFile = currentOrgSourceFile,
+          let identity = publicBucketConfiguration?.identity
+    else { return [] }
+    return publicBucketPublications.filter {
+      $0.targetIdentity == identity && $0.updateRequest(forSourceFile: sourceFile) != nil
+    }
+  }
+
+  /// One-click Update on the document's Public Link pill: republishes the
+  /// link in place with the same format, scope, and access, without opening
+  /// the publisher. Opens it instead when the bucket is not set up.
+  public func updatePublicBucketPublication(_ publication: PublicBucketPublication) async {
+    guard updatingPublicBucketPublicationID == nil, updatingGoogleDrivePublicationID == nil,
+          !isPublishingDocument,
+          let sourceFile = currentOrgSourceFile,
+          let request = publication.updateRequest(forSourceFile: sourceFile)
+    else { return }
+    guard isPublicBucketReady else {
+      statusText = "Check the public bucket settings for this link"
+      presentDocumentPublisher()
+      return
+    }
+    updatingPublicBucketPublicationID = publication.id
+    defer { updatingPublicBucketPublicationID = nil }
+    statusText = "Updating the public link…"
+    do {
+      _ = try await publishDocument(request)
+    } catch {
+      errorText = error.localizedDescription
+      statusText = "Could not update the public link"
+    }
   }
 
   /// The existing link that publishing this request would update, if any.

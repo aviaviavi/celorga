@@ -3790,7 +3790,80 @@ struct GoogleDrivePublicationMenu: View {
   }
 
   private var isUpdating: Bool {
-    store.updatingGoogleDrivePublicationID != nil || store.isPublishingDocument
+    store.updatingGoogleDrivePublicationID != nil || store.updatingPublicBucketPublicationID != nil
+      || store.isPublishingDocument
+  }
+}
+
+/// The document's public links in the configured bucket, with the same Open,
+/// Copy Link, and one-click Update actions as the Google Drive pill.
+struct PublicLinkPublicationMenu: View {
+  @Environment(WorkspaceStore.self) private var store
+  let publications: [PublicBucketPublication]
+  let sourceFile: URL
+
+  var body: some View {
+    HStack(spacing: 4) {
+      Menu {
+        ForEach(publications) { publication in
+          Menu {
+            Button("Open") {
+              NSWorkspace.shared.open(publication.url)
+            }
+            Button("Copy Link") {
+              NSPasteboard.general.clearContents()
+              NSPasteboard.general.setString(publication.url.absoluteString, forType: .string)
+            }
+            Divider()
+            Button("Update Public Link") {
+              Task { await store.updatePublicBucketPublication(publication) }
+            }
+            .disabled(isUpdating)
+          } label: {
+            Label(
+              "\(publication.format?.title ?? "Link") · \(publication.scopeLabel(forSourceFile: sourceFile))",
+              systemImage: publication.format?.systemImage ?? "link"
+            )
+          }
+        }
+      } label: {
+        Label("Public Link", systemImage: "link.circle.fill")
+          .font(.caption.weight(.medium))
+          .foregroundStyle(.blue)
+          .padding(.horizontal, 7)
+          .padding(.vertical, 3)
+          .background(Color.blue.opacity(0.09), in: Capsule())
+      }
+      .menuStyle(.borderlessButton)
+      .fixedSize()
+      .help("Open, copy, or update this document's public link")
+
+      if let primary = PublicBucketPublication.primary(in: publications, sourceFile: sourceFile) {
+        Button {
+          Task { await store.updatePublicBucketPublication(primary) }
+        } label: {
+          if store.updatingPublicBucketPublicationID != nil {
+            ProgressView()
+              .controlSize(.mini)
+              .frame(width: 14, height: 14)
+          } else {
+            Label("Update Public Link", systemImage: "arrow.triangle.2.circlepath")
+              .labelStyle(.iconOnly)
+              .font(.caption.weight(.medium))
+              .foregroundStyle(.blue)
+          }
+        }
+        .buttonStyle(.borderless)
+        .disabled(isUpdating)
+        .help("Update the public link (\(primary.scopeLabel(forSourceFile: sourceFile).lowercased())) with this document's current content; its URL and access stay the same")
+        .accessibilityLabel("Update Public Link")
+      }
+    }
+  }
+
+  private var isUpdating: Bool {
+    store.updatingGoogleDrivePublicationID != nil || store.updatingPublicBucketPublicationID != nil
+      || store.isPublishingDocument
   }
 }
 

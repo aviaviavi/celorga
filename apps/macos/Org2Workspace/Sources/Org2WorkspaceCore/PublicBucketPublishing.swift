@@ -217,6 +217,47 @@ public struct PublicBucketPublication: Codable, Identifiable, Hashable, Sendable
     formatRawValue.flatMap(DocumentPublishFormat.init(rawValue:))
   }
 
+  /// The request that republishes this link in place when its stable key
+  /// names `sourceFile`: the same format and scope, so publishing updates the
+  /// same object and keeps the URL and its access.
+  public func updateRequest(forSourceFile sourceFile: URL) -> DocumentPublishRequest? {
+    guard let stableKey else { return nil }
+    let parts = stableKey.components(separatedBy: "\n")
+    guard parts.count == 3,
+          parts[0] == sourceFile.standardizedFileURL.path,
+          parts[1].hasPrefix("scope:"),
+          parts[2].hasPrefix("format:"),
+          let format = DocumentPublishFormat(rawValue: String(parts[2].dropFirst("format:".count))),
+          DocumentPublishDestination.publicLink.formats.contains(format)
+    else { return nil }
+    let scope = String(parts[1].dropFirst("scope:".count))
+    let line: Int?
+    if scope == "document" {
+      line = nil
+    } else if let value = Int(scope), value > 0 {
+      line = value
+    } else {
+      return nil
+    }
+    return DocumentPublishRequest(destination: .publicLink, format: format, line: line)
+  }
+
+  public func scopeLabel(forSourceFile sourceFile: URL) -> String {
+    updateRequest(forSourceFile: sourceFile)?.line.map { "Subtree at line \($0)" } ?? "Entire document"
+  }
+
+  /// The link the one-click Update button targets: the most recently updated
+  /// whole-document link, otherwise the most recent subtree link.
+  public static func primary(
+    in publications: [PublicBucketPublication],
+    sourceFile: URL
+  ) -> PublicBucketPublication? {
+    let newestFirst = publications
+      .filter { $0.updateRequest(forSourceFile: sourceFile) != nil }
+      .sorted { $0.updatedAt > $1.updatedAt }
+    return newestFirst.first { $0.updateRequest(forSourceFile: sourceFile)?.line == nil } ?? newestFirst.first
+  }
+
   public init(
     id: String,
     title: String,

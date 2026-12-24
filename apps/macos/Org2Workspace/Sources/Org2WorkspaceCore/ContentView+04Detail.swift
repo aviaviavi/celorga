@@ -135,6 +135,12 @@ struct DetailHeader: View {
               publications: store.currentDocumentGoogleDrivePublications
             )
           }
+          if !store.currentDocumentPublicLinks.isEmpty, let sourceFile = store.currentOrgSourceFile {
+            PublicLinkPublicationMenu(
+              publications: store.currentDocumentPublicLinks,
+              sourceFile: sourceFile
+            )
+          }
         }
         detailLocationLine
       }

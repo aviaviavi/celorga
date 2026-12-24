@@ -117,6 +117,33 @@ final class PublicBucketPublishingTests: XCTestCase {
     XCTAssertEqual(credentials.environment["CELORGA_BUCKET_SECRET_ACCESS_KEY"], "secret-value")
   }
 
+  func testAPublicLinkKnowsTheRequestThatUpdatesItInPlace() {
+    let source = URL(fileURLWithPath: "/tmp/corpus/notes/plan.org")
+    func link(_ id: String, scope: String, format: String, updatedAt: TimeInterval, path: String = source.path) -> PublicBucketPublication {
+      PublicBucketPublication(
+        id: id, title: "Plan", url: URL(string: "https://links.example.com/p/\(id)/index.html")!,
+        mediaType: "text/html", sourcePath: path, format: DocumentPublishFormat(rawValue: format),
+        stableKey: [path, "scope:\(scope)", "format:\(format)"].joined(separator: "\n"),
+        targetIdentity: "bucket", bucketName: "links",
+        createdAt: Date(timeIntervalSince1970: 0), updatedAt: Date(timeIntervalSince1970: updatedAt)
+      )
+    }
+    let whole = link("whole", scope: "document", format: "html", updatedAt: 10)
+    XCTAssertEqual(whole.updateRequest(forSourceFile: source), DocumentPublishRequest(destination: .publicLink, format: .html))
+    XCTAssertEqual(whole.scopeLabel(forSourceFile: source), "Entire document")
+    let subtree = link("subtree", scope: "42", format: "pdf", updatedAt: 20)
+    XCTAssertEqual(subtree.updateRequest(forSourceFile: source), DocumentPublishRequest(destination: .publicLink, format: .pdf, line: 42))
+    XCTAssertEqual(subtree.scopeLabel(forSourceFile: source), "Subtree at line 42")
+    // Another document's link, or a key this Mac can't read, offers no update.
+    XCTAssertNil(link("other", scope: "document", format: "html", updatedAt: 30, path: "/tmp/corpus/notes/other.org")
+      .updateRequest(forSourceFile: source))
+    XCTAssertNil(link("google", scope: "document", format: "googleDocs", updatedAt: 30).updateRequest(forSourceFile: source))
+    XCTAssertNil(link("bad", scope: "zero", format: "html", updatedAt: 30).updateRequest(forSourceFile: source))
+    // The button updates the newest whole-document link before any subtree.
+    XCTAssertEqual(PublicBucketPublication.primary(in: [subtree, whole], sourceFile: source)?.id, "whole")
+    XCTAssertEqual(PublicBucketPublication.primary(in: [subtree], sourceFile: source)?.id, "subtree")
+  }
+
   func testAllowListParsingMatchesTheCLI() {
     XCTAssertEqual(
       try PublicLinkAccess.parseAllowList(" Alice@Example.com, @LinuxFoundation.org\nbob@example.com;alice@example.com ").get(),
@@ -243,6 +270,23 @@ final class PublicBucketPublishingTests: XCTestCase {
     let html = String(decoding: data, as: UTF8.self)
     XCTAssertTrue(html.contains("Public content."))
     XCTAssertFalse(html.contains("hidden-marker"))
+
+    // The document header offers this link with a one-click Update that
+    // republishes in place without opening the publisher.
+    XCTAssertEqual(store.currentDocumentPublicLinks.map(\.id), [publication.id])
+    XCTAssertEqual(
+      PublicBucketPublication.primary(in: store.currentDocumentPublicLinks, sourceFile: source)?.id,
+      publication.id
+    )
+    let clicked = text.replacingOccurrences(of: "Public content.", with: "Clicked content.")
+    try clicked.write(to: source, atomically: true, encoding: .utf8)
+    store.selectedEntrySource = EntrySource(file: source.path, startLine: 1, endLineExclusive: 7, text: clicked, isSubtree: false)
+    await store.updatePublicBucketPublication(publication)
+    XCTAssertNil(store.updatingPublicBucketPublicationID)
+    XCTAssertEqual(store.publicBucketPublications.map(\.id), [publication.id])
+    XCTAssertEqual(fake.keys, ["p/\(publication.id)/index.html"])
+    let (clickedData, _) = try await URLSession.shared.data(from: publication.url)
+    XCTAssertTrue(String(decoding: clickedData, as: UTF8.self).contains("Clicked content."))
 
     // Publishing the same document again keeps the link.
     let changed = text.replacingOccurrences(of: "Public content.", with: "Changed content.")

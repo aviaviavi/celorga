@@ -3576,6 +3576,8 @@ public final class WorkspaceStore {
   public internal(set) var localDocumentPublications: [LocalDocumentPublication] = []
   /// Public links this Mac created in the configured bucket, newest first.
   public internal(set) var publicBucketPublications: [PublicBucketPublication] = []
+  /// The public link a one-click Update is republishing.
+  public internal(set) var updatingPublicBucketPublicationID: String?
   /// Threads whose live share page is being rendered right now.
   public internal(set) var publishingChatThreadIDs: Set<UUID> = []
   /// Guest messages from live thread links waiting for the owner's decision.
