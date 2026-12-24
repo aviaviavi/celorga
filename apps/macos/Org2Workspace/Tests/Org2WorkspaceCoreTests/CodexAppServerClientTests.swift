@@ -458,6 +458,8 @@ final class CodexAppServerClientTests: XCTestCase {
     ] {
       XCTAssertTrue(prompt.contains("Celorga response formatting contract"))
       XCTAssertTrue(prompt.contains("Name every new file .org; .org2 is legacy"))
+      // Agent-written notes and reports need a file ID from creation.
+      XCTAssertTrue(prompt.contains("Start a new file with a :PROPERTIES: drawer holding a fresh UUID :ID:"))
       XCTAssertTrue(prompt.contains("[[file:images/qr.png][QR code]]"))
       XCTAssertTrue(prompt.contains("Celorga renders image links inline"))
       XCTAssertTrue(prompt.contains("opening Preview does not embed it"))

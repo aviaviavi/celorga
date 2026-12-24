@@ -97,10 +97,13 @@ final class AIChatPromptBudgetTests: XCTestCase {
     // kept leaving files where the user's machine cannot reach them. The
     // choices-block rule and the corpus-relative citation example added about
     // 320: agents cannot discover chat-only rendering from the corpus.
-    XCTAssertLessThanOrEqual(sizes.standing, 7_300, "standing instructions grew")
+    // The celorga:// link rule added about 390 and the new-file ID rule about
+    // 110: agents sending links outside Celorga, and agent-written notes that
+    // lacked a file ID until an ID sync ran, cannot learn either from the corpus.
+    XCTAssertLessThanOrEqual(sizes.standing, 7_850, "standing instructions grew")
     XCTAssertLessThanOrEqual(sizes.turn, 4_100, "per-turn snapshot grew")
-    XCTAssertLessThanOrEqual(sizes.openCodeTotal, 11_300)
-    XCTAssertLessThanOrEqual(sizes.claudeSystemPrompt, 11_000)
-    XCTAssertLessThanOrEqual(sizes.codexFirstTurn, 13_000)
+    XCTAssertLessThanOrEqual(sizes.openCodeTotal, 11_900)
+    XCTAssertLessThanOrEqual(sizes.claudeSystemPrompt, 11_550)
+    XCTAssertLessThanOrEqual(sizes.codexFirstTurn, 13_550)
   }
 }

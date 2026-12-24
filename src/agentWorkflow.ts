@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { guardedDeleteFile, guardedWriteFile, readGuardedFile, type GuardedFileWriteOptions } from "./guardedFile.js";
 import { safeIdentifier } from "./safeIdentifier.js";
+import { extractRoamFileId } from "./roam.js";
 import {
   AGENT_RUN_SCHEDULE_SLOT_STATUSES,
   createAgentRun,
@@ -775,7 +776,12 @@ export function saveWorkflow(
   // Keep document identity and other file-level metadata across structured
   // saves. They belong to the source document, not the portable workflow JSON.
   const preamble = snapshot?.content.match(/^[\s\S]*?(?=^\*[ \t]+\S)/m)?.[0];
-  const content = preamble === undefined ? rendered : preamble + rendered.slice(rendered.indexOf("\n") + 1);
+  const merged = preamble === undefined ? rendered : preamble + rendered.slice(rendered.indexOf("\n") + 1);
+  // A new workflow file gets a stable file ID at creation, so links and
+  // backlinks work before any ID sync runs; later saves keep the preamble.
+  const content = extractRoamFileId(merged) === null
+    ? `:PROPERTIES:\n:ID: ${crypto.randomUUID()}\n:END:\n\n${merged}`
+    : merged;
   return guardedWriteFile(target, content, {
     expectedRevision: options.expectedRevision !== undefined
       ? options.expectedRevision

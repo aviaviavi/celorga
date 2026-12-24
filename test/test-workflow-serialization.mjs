@@ -68,6 +68,15 @@ const root = fs.mkdtempSync(path.join(os.tmpdir(), "org2-workflow-serialization-
 try {
   saveWorkflow(root, workflow, { expectedRevision: null });
   const file = workflowPath(root, workflow.id);
+  // A new workflow file is created with a stable file ID, and saving again
+  // keeps that ID rather than minting another.
+  const createdId = fs.readFileSync(file, "utf8").match(/^:PROPERTIES:\n:ID: ([0-9a-f-]{36})\n:END:\n\n#\+TITLE: /)?.[1];
+  assert.ok(createdId, "new workflow file starts with a file ID drawer");
+  saveWorkflow(root, { ...workflow, state: "paused" });
+  const resaved = fs.readFileSync(file, "utf8");
+  assert.equal(resaved.match(/^:ID: (.+)$/gm)?.length, 1);
+  assert.ok(resaved.startsWith(`:PROPERTIES:\n:ID: ${createdId}\n:END:\n\n`));
+  saveWorkflow(root, workflow);
   // Syncthing conflicts preserve evidence; they must never become live bindings
   // or shadow the canonical schedule merely because they sort after its filename.
   const conflict = file.replace(/(\.org2?)$/, ".sync-conflict-20261009-184637-DEVICE$1");
