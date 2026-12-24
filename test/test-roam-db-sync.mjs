@@ -27,6 +27,14 @@ try {
   fs.mkdirSync(path.join(tmpDir, "images"));
   fs.writeFileSync(path.join(tmpDir, "images", "screen.org"), screenshot);
   fs.writeFileSync(path.join(tmpDir, "note.org"), "#+TITLE: Note\n\nOrdinary prose.\n");
+  // A property drawer after the title is the file's ID: db-sync must not
+  // prepend a second drawer.
+  const titledFirst = "#+TITLE: Titled\n#+FILETAGS: :demo:\n:PROPERTIES:\n:ID: 11111111-2222-4333-8444-555555555555\n:END:\n\nProse.\n* Heading\n";
+  const titledGap = "#+TITLE: Gap\n\n:PROPERTIES:\n:ID: 66666666-7777-4888-9999-000000000000\n:END:\nProse.\n";
+  fs.writeFileSync(path.join(tmpDir, "titled-first.org"), titledFirst);
+  fs.writeFileSync(path.join(tmpDir, "titled-gap.org2"), titledGap);
+  // A heading's ID is not a file ID.
+  fs.writeFileSync(path.join(tmpDir, "heading-only.org"), "#+TITLE: H\n* Heading\n:PROPERTIES:\n:ID: heading-id\n:END:\n");
 
   assert.equal(isEncodedDataOrgText(screenshot), true);
   assert.equal(isEncodedDataOrgText("#+TITLE: Note\n\nOrdinary prose.\n"), false);
@@ -39,8 +47,10 @@ try {
   const result = JSON.parse(execFileSync(process.execPath, [
     cli, "roam", "db-sync", "--dir", tmpDir, "--recursive", "--apply", "--format", "json",
   ], { encoding: "utf8" }));
-  assert.equal(result.appliedCount, 1);
-  assert.deepEqual(result.missingFileIds.map((file) => path.basename(file)), ["note.org"]);
+  assert.equal(result.appliedCount, 2);
+  assert.deepEqual(result.missingFileIds.map((file) => path.basename(file)).sort(), ["heading-only.org", "note.org"]);
+  assert.equal(fs.readFileSync(path.join(tmpDir, "titled-first.org"), "utf8"), titledFirst);
+  assert.equal(fs.readFileSync(path.join(tmpDir, "titled-gap.org2"), "utf8"), titledGap);
   assert.deepEqual(result.skippedEncodedDataFiles.map((file) => path.basename(file)), ["screen.org"]);
   assert.equal(fs.readFileSync(path.join(tmpDir, "images", "screen.org"), "utf8"), screenshot);
   assert.match(fs.readFileSync(path.join(tmpDir, "note.org"), "utf8"), /^:PROPERTIES:\n:ID: [0-9a-f-]{36}\n:END:\n/);

@@ -16,6 +16,7 @@ import {
   buildRoamGraph,
   renderRoamLink,
   applyRoamLinkifyToFile,
+  extractRoamFileId,
 } from "./roam.js";
 import fs from "node:fs";
 import path from "node:path";
@@ -10993,27 +10994,11 @@ Flags:
       return;
     }
 
-    const hasFileId = (text: string): boolean => {
-      const norm = text.replace(/\r\n/g, "\n");
-      const top = norm.split("\n").slice(0, 80);
-
-      // Accept a #+id keyword anywhere near the top (read-only compat).
-      for (const l of top) {
-        if (/^#\+id:\s*\S+/i.test(l.trim())) return true;
-      }
-
-      let i = 0;
-      while (i < top.length && (top[i] ?? "").trim() === "") i += 1;
-      if ((top[i] ?? "").trim() !== ":PROPERTIES:") return false;
-
-      for (let j = i + 1; j < top.length; j += 1) {
-        const l = (top[j] ?? "").trim();
-        if (l === ":END:") break;
-        if (/^:ID:\s*\S+/.test(l)) return true;
-      }
-
-      return false;
-    };
+    // Use the same file-ID rule as backlinks and the graph: an `:ID:` in a
+    // property drawer (or `#+ID:`) anywhere before the first heading. A
+    // drawer that follows `#+TITLE:` is an existing file ID, so db-sync must
+    // not prepend a second one.
+    const hasFileId = (text: string): boolean => extractRoamFileId(text.replace(/\r\n/g, "\n")) !== null;
 
     const allFiles = listOrgLikeFiles(dir, recursive, includeArchives);
     const missing: string[] = [];
